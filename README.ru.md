@@ -46,8 +46,7 @@
 dotnet run -c Release
 ```
 
-### Сборка портативной версии (для отправки друзьям / релиза на GitHub)
-
+### Сборка портативной версии
 ```powershell
 dotnet publish -c Release -r win-x64 -o .\CrystalOSD_Portable
 ```
