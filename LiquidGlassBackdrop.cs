@@ -730,7 +730,7 @@ public sealed class LiquidGlassSurfaceEngine : IDisposable
             byte[] specPixels = LiquidGlassMath.GenerateSpecularRimBytes(
                 physW, physH, radiusPx, bevelPx,
                 (float)Math.Clamp(config.SpecularIntensity, 0.0, 1.5),
-                (float)Math.Clamp(config.ChromaticDispersion, 0.0, 1.5));
+                0f);
 
             _specularBitmap?.Dispose();
             _specularBitmap = CanvasBitmap.CreateFromBytes(_canvasDevice, specPixels, physW, physH, Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized, 96f);
