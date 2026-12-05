@@ -5,7 +5,7 @@
 [![Платформа](https://img.shields.io/badge/Платформа-Windows%2011%20x64-0078D4?style=flat-square&logo=windows11)](https://www.microsoft.com/windows)
 [![.NET](https://img.shields.io/badge/.NET-8.0%20WinUI%203-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/)
 [![Лицензия](https://img.shields.io/badge/Лицензия-MIT-22C55E?style=flat-square)](LICENSE)
-[![Релиз](https://img.shields.io/badge/Релиз-v1.0.0-ffffff?style=flat-square)](https://github.com/shherleee/CrystalOSD/releases)
+[![Релиз](https://img.shields.io/badge/Релиз-v1.1.0-ffffff?style=flat-square)](https://github.com/shherleee/CrystalOSD/releases)
 
 Минималистичный нативный оверлей игровой телеметрии для Windows 11 с физическим эффектом **Apple Liquid Glass (iOS 26)** — реальным оптическим преломлением фона, 3-канальной хроматической дисперсией RGB, матовым стеклом и строгой табличной типографикой на базе **WinUI 3 + Win2D (Direct2D 1.3)** и **RivaTuner Statistics Server (RTSS)**.
 
@@ -26,7 +26,7 @@
 Вам не нужно устанавливать .NET SDK или компилировать код вручную:
 
 1. Перейдите в раздел **[Releases](https://github.com/shherleee/CrystalOSD/releases)** справа на странице репозитория.
-2. Скачайте актуальный архив **CrystalOSD-v1.0.0-win-x64.zip**.
+2. Скачайте актуальный архив **CrystalOSD-v1.1.0-win-x64.zip**.
 3. Распакуйте архив в любую удобную папку (например, C:\Tools\CrystalOSD).
 4. Убедитесь, что у вас установлен и запущен **[MSI Afterburner + RivaTuner Statistics Server (RTSS)](https://msi.com/Landing/afterburner)**.
 5. Запустите **LiquidHUD.exe** — оверлей появится на экране, а все параметры настраиваются через иконку в системном трее.
@@ -46,7 +46,8 @@
 dotnet run -c Release
 ```
 
-### Сборка портативной версии
+### Сборка портативной версии (для отправки друзьям / релиза на GitHub)
+
 ```powershell
 dotnet publish -c Release -r win-x64 -o .\CrystalOSD_Portable
 ```

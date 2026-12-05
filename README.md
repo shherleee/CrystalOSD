@@ -5,7 +5,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011%20x64-0078D4?style=flat-square&logo=windows11)](https://www.microsoft.com/windows)
 [![.NET](https://img.shields.io/badge/.NET-8.0%20WinUI%203-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/)
 [![License](https://img.shields.io/badge/License-MIT-22C55E?style=flat-square)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v1.0.0-ffffff?style=flat-square)](https://github.com/shherleee/CrystalOSD/releases)
+[![Release](https://img.shields.io/badge/Release-v1.1.0-ffffff?style=flat-square)](https://github.com/shherleee/CrystalOSD/releases)
 
 A minimalist, native Windows 11 gaming telemetry overlay featuring real-time **Apple Liquid Glass (iOS 26)** optical refraction, 3-channel RGB chromatic dispersion, frosted crystal grain, and crisp tabular typography powered by **WinUI 3 + Win2D (Direct2D 1.3)** and **RivaTuner Statistics Server (RTSS)**.
 
@@ -26,7 +26,7 @@ A minimalist, native Windows 11 gaming telemetry overlay featuring real-time **A
 You don't need to install the .NET SDK or build anything from source:
 
 1. Go to the **[Releases](https://github.com/shherleee/CrystalOSD/releases)** page on the right.
-2. Download the latest **CrystalOSD-v1.0.0-win-x64.zip** archive.
+2. Download the latest **CrystalOSD-v1.1.0-win-x64.zip** archive.
 3. Extract it to any folder (e.g., C:\Tools\CrystalOSD).
 4. Make sure **[MSI Afterburner + RivaTuner Statistics Server (RTSS)](https://msi.com/Landing/afterburner)** is installed and running in the background.
 5. Run **LiquidHUD.exe** — the overlay will appear on your screen, and all options can be configured via the system tray icon.
