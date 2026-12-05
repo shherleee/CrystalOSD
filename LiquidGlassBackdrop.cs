@@ -435,7 +435,7 @@ public sealed class LiquidGlassSurfaceEngine : IDisposable
     private CanvasDevice _canvasDevice;
     private IntPtr _d3dDevice, _d3dContext;
     private string _gpuMode = "Auto";
-    private readonly CompositionGraphicsDevice _graphicsDevice;
+    private CompositionGraphicsDevice _graphicsDevice;
     private readonly SpriteVisual _glassVisual;
     private readonly HybridBackdropCapturer _capturer;
 
@@ -475,15 +475,9 @@ public sealed class LiquidGlassSurfaceEngine : IDisposable
         ElementCompositionPreview.SetElementChildVisual(_hostElement, _glassVisual);
     }
 
-    public void SetRenderGpuMode(string gpuMode)
+        public void SetRenderGpuMode(string gpuMode)
     {
-        if (string.Equals(_gpuMode, gpuMode, StringComparison.OrdinalIgnoreCase)) return;
         _gpuMode = gpuMode;
-        if (_d3dContext != IntPtr.Zero) { Marshal.Release(_d3dContext); _d3dContext = IntPtr.Zero; }
-        if (_d3dDevice != IntPtr.Zero) { Marshal.Release(_d3dDevice); _d3dDevice = IntPtr.Zero; }
-        _canvasDevice = GpuAdapterEnumerator.CreateCanvasDeviceForMode(gpuMode, out _d3dDevice, out _d3dContext, out _);
-        _outPhysW = _outPhysH = 0;
-        _cachedCornerRadius = _cachedBevelWidth = _cachedScale = -1;
     }
 
     public void SetCaptureVisibilityPreference(bool visibleInCapture)

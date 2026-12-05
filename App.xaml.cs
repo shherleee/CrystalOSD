@@ -107,6 +107,25 @@ internal sealed class TrayIconManager : IDisposable
 {
     public const uint WmTrayIcon = 0x8000 + 0x4C;
 
+    public static void RestartApplication()
+    {
+        try
+        {
+            string? exe = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(exe))
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = exe,
+                    UseShellExecute = true
+                });
+            }
+        }
+        catch { }
+        Environment.Exit(0);
+    }
+
+    private const uint CmdRestart = 9999;
     private const uint WmLButtonDblClk = 0x0203;
     private const uint WmRButtonUp = 0x0205;
     private const uint WmNull = 0x0000;
@@ -208,6 +227,7 @@ internal sealed class TrayIconManager : IDisposable
             AppendMenuW(hMenu, MfString, CmdResetPos, Localization.Get("TrayResetPos"));
 
             AppendMenuW(hMenu, MfSeparator, 0, string.Empty);
+            AppendMenuW(hMenu, MfString, CmdRestart, Localization.Get("On") == "On" ? "Restart" : "Перезапустить");
             AppendMenuW(hMenu, MfString, CmdExit, Localization.Get("TrayExit"));
 
             GetCursorPos(out var pt);
@@ -222,6 +242,7 @@ internal sealed class TrayIconManager : IDisposable
                 case CmdToggleDrag: _onToggleDragMode(); break;
                 case CmdToggleDemo: _onToggleDemoMode(); break;
                 case CmdResetPos: _onResetPosition(); break;
+                case CmdRestart: RestartApplication(); break;
                 case CmdExit: _onExit(); break;
             }
         }
