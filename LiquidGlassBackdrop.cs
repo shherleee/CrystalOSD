@@ -508,7 +508,20 @@ public sealed class LiquidGlassSurfaceEngine : IDisposable
         if (config.PowerSavingGlass)
         {
             _systemBackdrop.UpdateDwmBlur(physWidth, physHeight, effectiveScale, config);
-            _glassVisual.Brush = null;
+            EnsureOutputSurface(physWidth, physHeight);
+            if (_outputSurface is not null)
+            {
+                if (_outputBrush is not null) _glassVisual.Brush = _outputBrush;
+                float psScale = (float)Math.Clamp(effectiveScale, 0.5, 4.0);
+                float psRadius = MathF.Min((float)config.CornerRadius * psScale, MathF.Min(physWidth, physHeight) * 0.5f);
+                float psBevel = Math.Clamp((float)config.BevelWidth * psScale, 6f, MathF.Min(physWidth, physHeight) * 0.45f);
+                EnsureLensTextures(physWidth, physHeight, psRadius, psBevel, psScale, config);
+
+                using var psDs = CanvasComposition.CreateDrawingSession(_outputSurface);
+                psDs.Clear(Windows.UI.Color.FromArgb(0, 0, 0, 0));
+                if (_specularBitmap is not null && config.SpecularIntensity > 0.005)
+                    psDs.DrawImage(_specularBitmap, new Rect(0, 0, physWidth, physHeight));
+            }
             return;
         }
         _systemBackdrop.SetTransparentMode();
