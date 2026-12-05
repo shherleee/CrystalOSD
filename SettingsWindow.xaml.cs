@@ -282,7 +282,11 @@ public sealed partial class SettingsWindow : Window
             ? $"{Localization.Get("GpuDiscrete")} ({dGpu.Name})"
             : $"{Localization.Get("GpuDiscrete")} ({unavail})";
 
-        RenderGpuCombo.ItemsSource = new[] { autoLabel, iGpuLabel, dGpuLabel };
+        RenderGpuCombo.ItemsSource = null;
+        RenderGpuCombo.Items.Clear();
+        RenderGpuCombo.Items.Add(new ComboBoxItem { Content = autoLabel, IsEnabled = true });
+        RenderGpuCombo.Items.Add(new ComboBoxItem { Content = iGpuLabel, IsEnabled = iGpu is not null });
+        RenderGpuCombo.Items.Add(new ComboBoxItem { Content = dGpuLabel, IsEnabled = dGpu is not null });
         int idx = Array.FindIndex(GpuModeIds, m => string.Equals(m, _config.RenderGpuMode, StringComparison.OrdinalIgnoreCase));
         RenderGpuCombo.SelectedIndex = idx >= 0 ? idx : 0;
     }
