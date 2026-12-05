@@ -26,10 +26,10 @@
 Вам не нужно устанавливать .NET SDK или компилировать код вручную:
 
 1. Перейдите в раздел **[Releases](https://github.com/shherleee/CrystalOSD/releases)** справа на странице репозитория.
-2. Скачайте актуальный архив **CrystalOSD-v1.1.0-win-x64.zip**.
-3. Распакуйте архив в любую удобную папку (например, C:\Tools\CrystalOSD).
-4. Убедитесь, что у вас установлен и запущен **[MSI Afterburner + RivaTuner Statistics Server (RTSS)](https://msi.com/Landing/afterburner)**.
-5. Запустите **LiquidHUD.exe** — оверлей появится на экране, а все параметры настраиваются через иконку в системном трее.
+2. Скачайте актуальный архив **CrystalOSD-v1.1.1-win-x64.zip**.
+4. Распакуйте архив в любую удобную папку (например, C:\Tools\CrystalOSD).
+5. Убедитесь, что у вас установлен и запущен **[MSI Afterburner + RivaTuner Statistics Server (RTSS)](https://msi.com/Landing/afterburner)**.
+6. Запустите **LiquidHUD.exe** — оверлей появится на экране, а все параметры настраиваются через иконку в системном трее.
 
 ## Требования
 
