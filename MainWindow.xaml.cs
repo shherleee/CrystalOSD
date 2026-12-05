@@ -365,11 +365,13 @@ public sealed partial class MainWindow : Window
     private void UpdateStaticGlass()
     {
         if (_isClosing || !_config.IsVisible || _glassEngine is null) return;
-        _glassEngine.UpdateStaticGlass(_physWidth, _physHeight, _effectiveScale, _config);
+        PointInt32 p = AppWindow.Position;
+        _glassEngine.UpdateAndRender(p.X, p.Y, _physWidth, _physHeight, _effectiveScale, _config, recaptureBackdrop: true, opticalConfigChanged: true);
     }
 
     private void OnUiTimerTick(object? sender, object e)
     {
+        if (_config.IsVisible && !_config.PowerSavingGlass && _glassEngine is not null) { PointInt32 pos = AppWindow.Position; _glassEngine.UpdateAndRender(pos.X, pos.Y, _physWidth, _physHeight, _effectiveScale, _config, recaptureBackdrop: true); }
         if (_isClosing || !_config.IsVisible) return;
 
         long nowMs = Environment.TickCount64;

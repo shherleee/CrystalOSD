@@ -93,6 +93,7 @@ public sealed class HudConfig
     public bool IsVisible { get; set; } = true;
     public bool DragMode { get; set; } = false;
     public bool ClickThrough { get; set; } = true;
+    public bool PowerSavingGlass { get; set; } = false;
 
     public bool VisibleInCapture { get; set; } = true;
 

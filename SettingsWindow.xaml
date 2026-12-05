@@ -87,6 +87,7 @@
                             <TextBlock x:Name="HotkeyStatusText" FontSize="11.5" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                         </StackPanel>
 
+                        <ToggleSwitch x:Name="PowerSavingToggle" Toggled="OnBehaviorToggleChanged" />
                         <ToggleSwitch x:Name="ClickThroughToggle" Toggled="OnBehaviorToggleChanged" />
                         <ToggleSwitch x:Name="DragModeToggle" Toggled="OnBehaviorToggleChanged" />
                         <ToggleSwitch x:Name="VisibleInCaptureToggle" Toggled="OnBehaviorToggleChanged" />

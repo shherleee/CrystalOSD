@@ -182,6 +182,10 @@ public sealed partial class SettingsWindow : Window
         ApplyHotkeyBtn.Content = Localization.Get("Apply");
         HotkeyStatusText.Text = Localization.Format("HotkeyActive", _config.GetHotkeyDisplayString());
 
+        PowerSavingToggle.Header = Localization.Get("PowerSaving");
+        PowerSavingToggle.OnContent = Localization.Get("On");
+        PowerSavingToggle.OffContent = Localization.Get("Off");
+
         ClickThroughToggle.Header = Localization.Get("ClickThrough");
         ClickThroughToggle.OnContent = Localization.Get("ClickThroughOn");
         ClickThroughToggle.OffContent = Localization.Get("ClickThroughOff");
@@ -338,6 +342,7 @@ public sealed partial class SettingsWindow : Window
         ScaleSlider.Value = _config.UiScale;
 
         CustomTitleBox.Text = _config.CustomHeaderTitle;
+        PowerSavingToggle.IsOn = _config.PowerSavingGlass;
         ClickThroughToggle.IsOn = _config.ClickThrough;
         DragModeToggle.IsOn = _config.DragMode;
         VisibleInCaptureToggle.IsOn = _config.VisibleInCapture;
@@ -633,6 +638,7 @@ public sealed partial class SettingsWindow : Window
     private void OnBehaviorToggleChanged(object sender, RoutedEventArgs e)
     {
         if (_isLoading) return;
+        _config.PowerSavingGlass = PowerSavingToggle.IsOn;
         _config.ClickThrough = ClickThroughToggle.IsOn;
         _config.DragMode = DragModeToggle.IsOn;
         _config.VisibleInCapture = VisibleInCaptureToggle.IsOn;
