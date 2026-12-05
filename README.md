@@ -26,7 +26,7 @@ A minimalist, native Windows 11 gaming telemetry overlay featuring real-time **A
 You don't need to install the .NET SDK or build anything from source:
 
 1. Go to the **[Releases](https://github.com/shherleee/CrystalOSD/releases)** page on the right.
-2. Download the latest **CrystalOSD-v1.1.0-win-x64.zip** archive.
+2. Download the latest **CrystalOSD-v1.1.1-win-x64.zip** archive.
 3. Extract it to any folder (e.g., C:\Tools\CrystalOSD).
 4. Make sure **[MSI Afterburner + RivaTuner Statistics Server (RTSS)](https://msi.com/Landing/afterburner)** is installed and running in the background.
 5. Run **LiquidHUD.exe** — the overlay will appear on your screen, and all options can be configured via the system tray icon.
