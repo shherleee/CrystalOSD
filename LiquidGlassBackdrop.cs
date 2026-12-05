@@ -447,6 +447,7 @@ public sealed class LiquidGlassSurfaceEngine : IDisposable
     private CanvasBitmap? _normalMapBitmap;
     private CanvasBitmap? _specularBitmap;
     private CanvasBitmap? _frostGrainBitmap;
+    private CanvasRenderTarget? _halfResTarget;
 
     private double _cachedCornerRadius = -1, _cachedBevelWidth = -1, _cachedScale = -1;
     private double _cachedSpecular = -1, _cachedDispersion = -1;
@@ -592,7 +593,29 @@ public sealed class LiquidGlassSurfaceEngine : IDisposable
         using (ds.CreateLayer(1f, clipGeo))
         {
             if (!useDwmFallback && _backdropBitmap is not null && _normalMapBitmap is not null)
-                DrawRefractedBackdrop(ds, scale, frost, config);
+            {
+                if (config.HalfResRefraction)
+                {
+                    int hw = Math.Max(4, physWidth / 2);
+                    int hh = Math.Max(4, physHeight / 2);
+                    if (_halfResTarget is null || (int)_halfResTarget.SizeInPixels.Width != hw || (int)_halfResTarget.SizeInPixels.Height != hh)
+                    {
+                        _halfResTarget?.Dispose();
+                        _halfResTarget = new CanvasRenderTarget(_canvasDevice, hw, hh, 96f, Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized, CanvasAlphaMode.Premultiplied);
+                    }
+                    using (var halfDs = _halfResTarget.CreateDrawingSession())
+                    {
+                        halfDs.Clear(Windows.UI.Color.FromArgb(0, 0, 0, 0));
+                        halfDs.Transform = Matrix3x2.CreateScale(0.5f, 0.5f);
+                        DrawRefractedBackdrop(halfDs, scale, frost, config);
+                    }
+                    ds.DrawImage(_halfResTarget, new Rect(0, 0, physWidth, physHeight), new Rect(0, 0, hw, hh), 1f, CanvasImageInterpolation.Linear);
+                }
+                else
+                {
+                    DrawRefractedBackdrop(ds, scale, frost, config);
+                }
+            }
 
             if (tintStrength > 0.005f)
             {
@@ -718,7 +741,8 @@ public sealed class LiquidGlassSurfaceEngine : IDisposable
             _normalMapBitmap = CanvasBitmap.CreateFromBytes(_canvasDevice, normalPixels, physW, physH, Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized, 96f);
 
             byte[] grainPixels = LiquidGlassMath.GenerateFrostGrainBytes(physW, physH);
-            _frostGrainBitmap?.Dispose();
+            _halfResTarget?.Dispose(); _halfResTarget = null;
+        _frostGrainBitmap?.Dispose();
             _frostGrainBitmap = CanvasBitmap.CreateFromBytes(_canvasDevice, grainPixels, physW, physH, Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized, 96f);
         }
 
@@ -743,7 +767,8 @@ public sealed class LiquidGlassSurfaceEngine : IDisposable
         _disposed = true;
         ElementCompositionPreview.SetElementChildVisual(_hostElement, null);
         _glassVisual.Brush = null;
-        _backdropBitmap?.Dispose(); _normalMapBitmap?.Dispose(); _specularBitmap?.Dispose(); _frostGrainBitmap?.Dispose();
+        _backdropBitmap?.Dispose(); _normalMapBitmap?.Dispose(); _specularBitmap?.Dispose(); _halfResTarget?.Dispose(); _halfResTarget = null;
+        _frostGrainBitmap?.Dispose();
         _outputBrush?.Dispose(); _outputSurface?.Dispose(); _glassVisual.Dispose(); _graphicsDevice.Dispose(); _capturer.Dispose();
     }
 }

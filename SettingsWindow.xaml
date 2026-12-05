@@ -96,6 +96,17 @@
                             <TextBlock x:Name="GlassRefreshFpsLabel" Grid.Column="0" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="13" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
                             <NumberBox x:Name="GlassRefreshFpsBox" Grid.Column="1" HorizontalAlignment="Right" Width="105" Minimum="1" Maximum="360" SpinButtonPlacementMode="Compact" ValueChanged="OnGlassRefreshFpsChanged" />
                         </Grid>
+                        <StackPanel Spacing="4">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="GlassScaleLabel" Grid.Column="0" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="13" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                                <ComboBox x:Name="GlassScaleComboBox" Grid.Column="1" HorizontalAlignment="Right" MinWidth="175" SelectionChanged="OnGlassScaleChanged" />
+                            </Grid>
+                            <TextBlock x:Name="GlassScaleDescText" FontSize="11.5" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                        </StackPanel>
                         <ToggleSwitch x:Name="ClickThroughToggle" Toggled="OnBehaviorToggleChanged" />
                         <ToggleSwitch x:Name="DragModeToggle" Toggled="OnBehaviorToggleChanged" />
                         <ToggleSwitch x:Name="VisibleInCaptureToggle" Toggled="OnBehaviorToggleChanged" />

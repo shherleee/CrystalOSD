@@ -151,7 +151,7 @@ public sealed partial class SettingsWindow : Window
 
     private void ApplyLocalization()
     {
-        bool prevLoading = _isLoading;
+        _isLoading = true;
         _isLoading = true;
 
         Title = Localization.Get("SettingsTitle");
@@ -185,6 +185,22 @@ public sealed partial class SettingsWindow : Window
         PowerSavingToggle.Header = Localization.Get("PowerSaving");
         PowerSavingToggle.OnContent = Localization.Get("On");
         PowerSavingToggle.OffContent = Localization.Get("Off");
+
+        bool isEnLoc = Localization.Get("On") == "On";
+        GlassRefreshFpsLabel.Text = isEnLoc ? "Liquid Glass refresh rate (FPS)" : "Частота обновления Liquid Glass (FPS)";
+        GlassScaleLabel.Text = isEnLoc ? "Refraction render scale" : "Масштаб рендера преломления";
+        GlassScaleDescText.Text = isEnLoc
+            ? "0.5x renders blurred background refraction at half resolution (4x lower GPU load) while keeping the 1.0x glossy rim razor-sharp. 1.0x provides full native lens sharpness."
+            : "0.5x рендерит размытие и преломление фона в половинном разрешении (в 4 раза меньше нагрузка на GPU), сохраняя чёткую глянцевую фаску 1.0x. 1.0x — максимальная чёткость деталей сквозь линзу.";
+
+        _isLoading = true;
+        _isLoading = true;
+        int savedScaleIdx = _config.HalfResRefraction ? 1 : 0;
+        GlassScaleComboBox.Items.Clear();
+        GlassScaleComboBox.Items.Add(isEnLoc ? "1.0x (Quality)" : "1.0x (Качество)");
+        GlassScaleComboBox.Items.Add(isEnLoc ? "0.5x (Performance)" : "0.5x (Производительность)");
+        GlassScaleComboBox.SelectedIndex = savedScaleIdx;
+        _isLoading = false;
 
         ClickThroughToggle.Header = Localization.Get("ClickThrough");
         ClickThroughToggle.OnContent = Localization.Get("ClickThroughOn");
@@ -242,7 +258,7 @@ public sealed partial class SettingsWindow : Window
         ResetStyleBtn.Content = Localization.Get("ResetStyle");
         DoneBtn.Content = Localization.Get("Done");
 
-        _isLoading = prevLoading;
+        _isLoading = false;
     }
 
     private static void ConfigureMetricToggle(ToggleSwitch toggle, string key, string onStr, string offStr)
@@ -346,6 +362,7 @@ public sealed partial class SettingsWindow : Window
         GlassRefreshFpsLabel.Text = _config.Language == "en" ? "Liquid Glass refresh rate (FPS)" : "Частота обновления Liquid Glass (FPS)";
         GlassRefreshFpsBox.Value = Math.Clamp(_config.GlassRefreshFps, 1, 360);
         GlassRefreshFpsBox.IsEnabled = !_config.PowerSavingGlass;
+        GlassScaleComboBox.IsEnabled = !_config.PowerSavingGlass;
         ClickThroughToggle.IsOn = _config.ClickThrough;
         DragModeToggle.IsOn = _config.DragMode;
         VisibleInCaptureToggle.IsOn = _config.VisibleInCapture;
@@ -643,7 +660,16 @@ public sealed partial class SettingsWindow : Window
         if (_isLoading || double.IsNaN(args.NewValue)) return;
         int fps = Math.Clamp((int)Math.Round(args.NewValue), 1, 360);
         _config.GlassRefreshFps = fps;
+        GlassScaleComboBox.IsEnabled = !_config.PowerSavingGlass;
         _mainWindow.UpdateGlassRefreshRate();
+        _config.Save();
+    }
+
+    private void OnGlassScaleChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isLoading || GlassScaleComboBox.SelectedIndex < 0) return;
+        _config.HalfResRefraction = GlassScaleComboBox.SelectedIndex == 1;
+        _mainWindow.ApplyConfigToUi(opticalOnly: true);
         _config.Save();
     }
 
@@ -652,6 +678,8 @@ public sealed partial class SettingsWindow : Window
         if (_isLoading) return;
         _config.PowerSavingGlass = PowerSavingToggle.IsOn;
         GlassRefreshFpsBox.IsEnabled = !_config.PowerSavingGlass;
+        GlassScaleComboBox.IsEnabled = !_config.PowerSavingGlass;
+        GlassScaleComboBox.IsEnabled = !_config.PowerSavingGlass;
         _mainWindow.UpdateGlassRefreshRate();
         _config.ClickThrough = ClickThroughToggle.IsOn;
         _config.DragMode = DragModeToggle.IsOn;
