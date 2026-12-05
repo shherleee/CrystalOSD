@@ -88,6 +88,14 @@
                         </StackPanel>
 
                         <ToggleSwitch x:Name="PowerSavingToggle" Toggled="OnBehaviorToggleChanged" />
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="GlassRefreshFpsLabel" Grid.Column="0" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="13" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            <NumberBox x:Name="GlassRefreshFpsBox" Grid.Column="1" HorizontalAlignment="Right" Width="105" Minimum="1" Maximum="360" SpinButtonPlacementMode="Compact" ValueChanged="OnGlassRefreshFpsChanged" />
+                        </Grid>
                         <ToggleSwitch x:Name="ClickThroughToggle" Toggled="OnBehaviorToggleChanged" />
                         <ToggleSwitch x:Name="DragModeToggle" Toggled="OnBehaviorToggleChanged" />
                         <ToggleSwitch x:Name="VisibleInCaptureToggle" Toggled="OnBehaviorToggleChanged" />

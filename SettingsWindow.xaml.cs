@@ -343,6 +343,9 @@ public sealed partial class SettingsWindow : Window
 
         CustomTitleBox.Text = _config.CustomHeaderTitle;
         PowerSavingToggle.IsOn = _config.PowerSavingGlass;
+        GlassRefreshFpsLabel.Text = _config.Language == "en" ? "Liquid Glass refresh rate (FPS)" : "Частота обновления Liquid Glass (FPS)";
+        GlassRefreshFpsBox.Value = Math.Clamp(_config.GlassRefreshFps, 1, 360);
+        GlassRefreshFpsBox.IsEnabled = !_config.PowerSavingGlass;
         ClickThroughToggle.IsOn = _config.ClickThrough;
         DragModeToggle.IsOn = _config.DragMode;
         VisibleInCaptureToggle.IsOn = _config.VisibleInCapture;
@@ -635,10 +638,21 @@ public sealed partial class SettingsWindow : Window
         _config.Save();
     }
 
+    private void OnGlassRefreshFpsChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (_isLoading || double.IsNaN(args.NewValue)) return;
+        int fps = Math.Clamp((int)Math.Round(args.NewValue), 1, 360);
+        _config.GlassRefreshFps = fps;
+        _mainWindow.UpdateGlassRefreshRate();
+        _config.Save();
+    }
+
     private void OnBehaviorToggleChanged(object sender, RoutedEventArgs e)
     {
         if (_isLoading) return;
         _config.PowerSavingGlass = PowerSavingToggle.IsOn;
+        GlassRefreshFpsBox.IsEnabled = !_config.PowerSavingGlass;
+        _mainWindow.UpdateGlassRefreshRate();
         _config.ClickThrough = ClickThroughToggle.IsOn;
         _config.DragMode = DragModeToggle.IsOn;
         _config.VisibleInCapture = VisibleInCaptureToggle.IsOn;

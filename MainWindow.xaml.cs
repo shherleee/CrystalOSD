@@ -129,8 +129,9 @@ public sealed partial class MainWindow : Window
         ContentStack.SizeChanged += (_, _) => SyncWindowBoundsToContent();
 
         // Таймер 33 мс (30 FPS) для графика (только при новых кадрах); опрос датчиков и текст — раз в 500 мс
-        _uiTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+        _uiTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         _uiTimer.Tick += OnUiTimerTick;
+        UpdateGlassRefreshRate();
         _uiTimer.Start();
 
         Closed += OnMainWindowClosed;
@@ -369,9 +370,37 @@ public sealed partial class MainWindow : Window
         _glassEngine.UpdateAndRender(p.X, p.Y, _physWidth, _physHeight, _effectiveScale, _config, recaptureBackdrop: true, opticalConfigChanged: true);
     }
 
+    public void UpdateGlassRefreshRate()
+    {
+        _lastGlassRenderTickMs = 0;
+        if (_uiTimer is null) return;
+        if (_config.PowerSavingGlass)
+        {
+            _uiTimer.Interval = TimeSpan.FromMilliseconds(33);
+        }
+        else
+        {
+            int fps = Math.Clamp(_config.GlassRefreshFps, 1, 360);
+            double ms = Math.Clamp(1000.0 / fps, 4.0, 1000.0);
+            _uiTimer.Interval = TimeSpan.FromMilliseconds(ms);
+        }
+    }
+
+    private long _lastGlassRenderTickMs;
     private void OnUiTimerTick(object? sender, object e)
     {
-        if (_config.IsVisible && !_config.PowerSavingGlass && _glassEngine is not null) { PointInt32 pos = AppWindow.Position; _glassEngine.UpdateAndRender(pos.X, pos.Y, _physWidth, _physHeight, _effectiveScale, _config, recaptureBackdrop: true); }
+        if (_config.IsVisible && !_config.PowerSavingGlass && _glassEngine is not null)
+        {
+            long tickNow = Environment.TickCount64;
+            int targetFps = Math.Clamp(_config.GlassRefreshFps, 1, 360);
+            long glassIntervalMs = Math.Max(4, (long)Math.Round(1000.0 / targetFps));
+            if (_isDragging || (tickNow - _lastGlassRenderTickMs) >= glassIntervalMs)
+            {
+                _lastGlassRenderTickMs = tickNow;
+                PointInt32 pos = AppWindow.Position;
+                _glassEngine.UpdateAndRender(pos.X, pos.Y, _physWidth, _physHeight, _effectiveScale, _config, recaptureBackdrop: true);
+            }
+        }
         if (_isClosing || !_config.IsVisible) return;
 
         long nowMs = Environment.TickCount64;
