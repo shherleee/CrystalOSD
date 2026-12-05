@@ -1,0 +1,207 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="LiquidHUD.SettingsWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="CrystalOSD — Settings">
+
+    <Grid RequestedTheme="Dark" Padding="24,18,24,18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Spacing="3" Margin="0,0,0,16">
+            <TextBlock Text="CrystalOSD" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="24" FontWeight="SemiBold" />
+            <TextBlock x:Name="SubtitleText" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="12.5" Foreground="#99FFFFFF" />
+        </StackPanel>
+
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0,0,12,0">
+            <StackPanel Spacing="14">
+
+                <!-- СЕКЦИЯ 1: СТАТУС RTSS -->
+                <Border Background="#14FFFFFF" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,15">
+                    <StackPanel Spacing="10">
+                        <TextBlock x:Name="SecRtssTitle" FontSize="11" FontWeight="SemiBold" CharacterSpacing="90" Foreground="#8CFFFFFF" />
+
+                        <Grid ColumnSpacing="10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Ellipse x:Name="RtssStatusDot" Width="9" Height="9" Fill="#22C55E" VerticalAlignment="Center" />
+                            <TextBlock x:Name="RtssStatusText" Grid.Column="1" FontSize="13.5" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        </Grid>
+
+                        <Button x:Name="DownloadAfterburnerBtn" Style="{StaticResource AccentButtonStyle}" Visibility="Collapsed" Click="OnDownloadAfterburnerClick" Margin="0,2,0,0" />
+                    </StackPanel>
+                </Border>
+
+                <!-- СЕКЦИЯ 2: ОБЩИЕ И УПРАВЛЕНИЕ -->
+                <Border Background="#14FFFFFF" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,15">
+                    <StackPanel Spacing="12">
+                        <TextBlock x:Name="SecGeneralTitle" FontSize="11" FontWeight="SemiBold" CharacterSpacing="90" Foreground="#8CFFFFFF" />
+
+                        <Grid>
+                            <TextBlock x:Name="LanguageLabel" FontSize="13.5" VerticalAlignment="Center" />
+                            <ComboBox x:Name="LanguageCombo" Width="150" HorizontalAlignment="Right" SelectionChanged="OnLanguageChanged">
+                                <ComboBoxItem Content="English" Tag="en" />
+                                <ComboBoxItem Content="Русский" Tag="ru" />
+                            </ComboBox>
+                        </Grid>
+
+                        <StackPanel Spacing="5">
+                            <TextBlock x:Name="CustomTitleLabel" FontSize="13" Foreground="#D9FFFFFF" />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="CustomTitleBox" Grid.Column="0" MaxLength="32" TextChanged="OnCustomTitleChanged" />
+                                <Button x:Name="ResetTitleBtn" Grid.Column="1" Click="OnClearCustomTitleClick" />
+                            </Grid>
+                        </StackPanel>
+
+                        <StackPanel Spacing="6">
+                            <TextBlock x:Name="HotkeyLabel" FontSize="13" Foreground="#D9FFFFFF" />
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <CheckBox x:Name="ModAltCheck" Content="Alt" MinWidth="52" />
+                                <CheckBox x:Name="ModCtrlCheck" Content="Ctrl" MinWidth="56" />
+                                <CheckBox x:Name="ModShiftCheck" Content="Shift" MinWidth="60" />
+                                <ComboBox x:Name="HotkeyKeyCombo" Width="92" />
+                                <Button x:Name="ApplyHotkeyBtn" Click="OnApplyHotkeyClick" />
+                            </StackPanel>
+                            <TextBlock x:Name="HotkeyStatusText" FontSize="11.5" Foreground="#99FFFFFF" />
+                        </StackPanel>
+
+                        <ToggleSwitch x:Name="DragModeToggle" Toggled="OnBehaviorToggleChanged" />
+                        <ToggleSwitch x:Name="VisibleInCaptureToggle" Toggled="OnBehaviorToggleChanged" />
+                        <ToggleSwitch x:Name="ForceDemoToggle" Toggled="OnBehaviorToggleChanged" />
+                        <ToggleSwitch x:Name="AutoDemoToggle" Toggled="OnBehaviorToggleChanged" />
+
+                        <Button x:Name="ResetPosBtn" Click="OnResetPositionClick" HorizontalAlignment="Left" Margin="0,2,0,0" />
+                    </StackPanel>
+                </Border>
+
+                <!-- СЕКЦИЯ 3: СТИЛЬ LIQUID GLASS -->
+                <Border Background="#14FFFFFF" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,15">
+                    <StackPanel Spacing="11">
+                        <TextBlock x:Name="SecStyleTitle" FontSize="11" FontWeight="SemiBold" CharacterSpacing="90" Foreground="#8CFFFFFF" />
+
+                        <Grid>
+                            <TextBlock x:Name="PresetLabel" FontSize="13.5" VerticalAlignment="Center" />
+                            <ComboBox x:Name="PresetCombo" Width="190" HorizontalAlignment="Right" SelectionChanged="OnPresetChanged" />
+                        </Grid>
+
+                        <StackPanel Spacing="2">
+                            <Grid><TextBlock x:Name="OpacityLabel" FontSize="13" /><TextBlock x:Name="OpacityVal" HorizontalAlignment="Right" FontSize="12" Foreground="#B8FFFFFF" Typography.NumeralAlignment="Tabular" /></Grid>
+                            <Slider x:Name="OpacitySlider" Minimum="5" Maximum="60" StepFrequency="1" ValueChanged="OnFullOpticSliderChanged" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="2">
+                            <Grid><TextBlock x:Name="DarkTintLabel" FontSize="13" /><TextBlock x:Name="DarkTintVal" HorizontalAlignment="Right" FontSize="12" Foreground="#B8FFFFFF" Typography.NumeralAlignment="Tabular" /></Grid>
+                            <Slider x:Name="DarkTintSlider" Minimum="0" Maximum="75" StepFrequency="1" ValueChanged="OnFullOpticSliderChanged" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="2">
+                            <Grid><TextBlock x:Name="FrostLabel" FontSize="13" /><TextBlock x:Name="FrostVal" HorizontalAlignment="Right" FontSize="12" Foreground="#B8FFFFFF" Typography.NumeralAlignment="Tabular" /></Grid>
+                            <Slider x:Name="FrostSlider" Minimum="0" Maximum="100" StepFrequency="1" ValueChanged="OnFullOpticSliderChanged" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="2">
+                            <Grid><TextBlock x:Name="BlurLabel" FontSize="13" /><TextBlock x:Name="BlurVal" HorizontalAlignment="Right" FontSize="12" Foreground="#B8FFFFFF" Typography.NumeralAlignment="Tabular" /></Grid>
+                            <Slider x:Name="BlurSlider" Minimum="0" Maximum="36" StepFrequency="0.5" ValueChanged="OnFastOpticSliderChanged" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="2">
+                            <Grid><TextBlock x:Name="RefractionLabel" FontSize="13" /><TextBlock x:Name="RefractionVal" HorizontalAlignment="Right" FontSize="12" Foreground="#B8FFFFFF" Typography.NumeralAlignment="Tabular" /></Grid>
+                            <Slider x:Name="RefractionSlider" Minimum="0" Maximum="80" StepFrequency="1" ValueChanged="OnFastOpticSliderChanged" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="2">
+                            <Grid><TextBlock x:Name="SpecularLabel" FontSize="13" /><TextBlock x:Name="SpecularVal" HorizontalAlignment="Right" FontSize="12" Foreground="#B8FFFFFF" Typography.NumeralAlignment="Tabular" /></Grid>
+                            <Slider x:Name="SpecularSlider" Minimum="0" Maximum="150" StepFrequency="2" ValueChanged="OnFullOpticSliderChanged" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="2">
+                            <Grid><TextBlock x:Name="ChromaticLabel" FontSize="13" /><TextBlock x:Name="DispersionVal" HorizontalAlignment="Right" FontSize="12" Foreground="#B8FFFFFF" Typography.NumeralAlignment="Tabular" /></Grid>
+                            <Slider x:Name="DispersionSlider" Minimum="0" Maximum="150" StepFrequency="2" ValueChanged="OnFullOpticSliderChanged" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="8" Margin="0,2,0,2">
+                            <TextBlock x:Name="TintColorLabel" FontSize="13" />
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <Button Tag="CLEAR" Width="26" Height="26" Padding="0" CornerRadius="13" Background="#26FFFFFF" BorderBrush="#88FFFFFF" Click="OnTintPresetClick" Content="×" FontSize="11" />
+                                <Button Tag="#2F7BFF" Width="26" Height="26" Padding="0" CornerRadius="13" Background="#2F7BFF" BorderBrush="#66FFFFFF" Click="OnTintPresetClick" />
+                                <Button Tag="#7C4DFF" Width="26" Height="26" Padding="0" CornerRadius="13" Background="#7C4DFF" BorderBrush="#66FFFFFF" Click="OnTintPresetClick" />
+                                <Button Tag="#10B981" Width="26" Height="26" Padding="0" CornerRadius="13" Background="#10B981" BorderBrush="#66FFFFFF" Click="OnTintPresetClick" />
+                                <Button Tag="#FF4D8D" Width="26" Height="26" Padding="0" CornerRadius="13" Background="#FF4D8D" BorderBrush="#66FFFFFF" Click="OnTintPresetClick" />
+                                <Button Tag="#FF9F1C" Width="26" Height="26" Padding="0" CornerRadius="13" Background="#FF9F1C" BorderBrush="#66FFFFFF" Click="OnTintPresetClick" />
+                                <Button Tag="#1E2430" Width="26" Height="26" Padding="0" CornerRadius="13" Background="#1E2430" BorderBrush="#66FFFFFF" Click="OnTintPresetClick" />
+                                <Border x:Name="TintPreviewDot" Width="18" Height="18" CornerRadius="9" BorderBrush="#88FFFFFF" BorderThickness="1" Margin="6,0,0,0" />
+                                <TextBox x:Name="TintHexBox" Width="86" PlaceholderText="#2F7BFF" MaxLength="7" TextChanged="OnTintHexChanged" />
+                            </StackPanel>
+
+                            <StackPanel Spacing="2">
+                                <Grid><TextBlock x:Name="TintStrengthLabel" FontSize="12.5" Foreground="#CCFFFFFF" /><TextBlock x:Name="TintStrengthVal" HorizontalAlignment="Right" FontSize="12" Foreground="#B8FFFFFF" Typography.NumeralAlignment="Tabular" /></Grid>
+                                <Slider x:Name="TintStrengthSlider" Minimum="0" Maximum="100" StepFrequency="1" ValueChanged="OnFullOpticSliderChanged" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <StackPanel Spacing="2">
+                            <Grid><TextBlock x:Name="ScaleLabel" FontSize="13" /><TextBlock x:Name="ScaleVal" HorizontalAlignment="Right" FontSize="12" Foreground="#B8FFFFFF" Typography.NumeralAlignment="Tabular" /></Grid>
+                            <Slider x:Name="ScaleSlider" Minimum="0.70" Maximum="1.50" StepFrequency="0.05" ValueChanged="OnLayoutOptionChanged" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- СЕКЦИЯ 4: МЕТРИКИ И ДАТЧИКИ (ToggleSwitch) -->
+                <Border Background="#14FFFFFF" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="12" Padding="18,15">
+                    <StackPanel Spacing="8">
+                        <TextBlock x:Name="SecMetricsTitle" FontSize="11" FontWeight="SemiBold" CharacterSpacing="90" Foreground="#8CFFFFFF" Margin="0,0,0,4" />
+
+                        <Grid ColumnSpacing="20" RowSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <ToggleSwitch x:Name="ShowAvgFpsToggle" Grid.Row="0" Grid.Column="0" Toggled="OnMetricToggleChanged" />
+                            <ToggleSwitch x:Name="ShowOnePercentToggle" Grid.Row="0" Grid.Column="1" Toggled="OnMetricToggleChanged" />
+                            <ToggleSwitch x:Name="ShowPointOneToggle" Grid.Row="1" Grid.Column="0" Toggled="OnMetricToggleChanged" />
+                            <ToggleSwitch x:Name="ShowMsToggle" Grid.Row="1" Grid.Column="1" Toggled="OnMetricToggleChanged" />
+                            <ToggleSwitch x:Name="ShowSparklineToggle" Grid.Row="2" Grid.Column="0" Toggled="OnMetricToggleChanged" />
+                            <ToggleSwitch x:Name="ShowGpuToggle" Grid.Row="2" Grid.Column="1" Toggled="OnMetricToggleChanged" />
+                            <ToggleSwitch x:Name="ShowCpuToggle" Grid.Row="3" Grid.Column="0" Toggled="OnMetricToggleChanged" />
+                            <ToggleSwitch x:Name="ShowRamToggle" Grid.Row="3" Grid.Column="1" Toggled="OnMetricToggleChanged" />
+                            <ToggleSwitch x:Name="ShowProcessToggle" Grid.Row="4" Grid.Column="0" Toggled="OnMetricToggleChanged" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Футер -->
+        <Grid Grid.Row="2" Margin="0,16,0,0">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Left">
+                <TextBlock Text="CrystalOSD v1.0.0" FontSize="12" Foreground="#88FFFFFF" VerticalAlignment="Center" />
+                <TextBlock Text="·" FontSize="12" Foreground="#55FFFFFF" VerticalAlignment="Center" />
+                <HyperlinkButton Content="GitHub" NavigateUri="https://github.com/shherleee/CrystalOSD" Padding="4,2" FontSize="12" />
+            </StackPanel>
+
+            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                <Button x:Name="ResetStyleBtn" Click="OnResetOpticsClick" />
+                <Button x:Name="DoneBtn" Style="{StaticResource AccentButtonStyle}" Click="OnCloseClick" MinWidth="92" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

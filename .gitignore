@@ -1,0 +1,26 @@
+﻿# Build outputs
+bin/
+obj/
+LiquidHUD_Portable/
+publish/
+*.appx
+*.msix
+*.appxsym
+
+# User & IDE files
+.vs/
+.vscode/
+*.user
+*.suo
+*.sln.docstates
+*.DotSettings.user
+
+# Runtime config & logs
+hud_config.json
+liquidhud_log.txt
+*.log
+
+# OS artifacts
+Thumbs.db
+Desktop.ini
+.DS_Store
