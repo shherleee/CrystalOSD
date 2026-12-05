@@ -1,11 +1,50 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace LiquidHUD;
 
+public sealed class GlassPreset
+{
+    public string Name { get; set; } = "Custom";
+    public double RefractionStrength { get; set; } = 32.0;
+    public double BlurAmount { get; set; } = 10.0;
+    public double FrostAmount { get; set; } = 0.22;
+    public double GlassOpacity { get; set; } = 0.22;
+    public double DarkTint { get; set; } = 0.32;
+    public double SpecularIntensity { get; set; } = 0.90;
+    public double ChromaticDispersion { get; set; } = 0.65;
+    public double CornerRadius { get; set; } = 24.0;
+    public double BevelWidth { get; set; } = 22.0;
+    public string TintColorHex { get; set; } = "#2F7BFF";
+    public double TintStrength { get; set; } = 0.0;
+    public double UiScale { get; set; } = 1.0;
+
+    public void Sanitize()
+    {
+        Name = string.IsNullOrWhiteSpace(Name) ? "Custom" : Name.Trim();
+        if (Name.Length > 40) Name = Name[..40];
+
+        RefractionStrength = Math.Clamp(RefractionStrength, 0.0, 80.0);
+        BlurAmount = Math.Clamp(BlurAmount, 0.0, 36.0);
+        FrostAmount = Math.Clamp(FrostAmount, 0.0, 1.0);
+        GlassOpacity = Math.Clamp(GlassOpacity, 0.02, 0.70);
+        DarkTint = Math.Clamp(DarkTint, 0.0, 0.80);
+        TintStrength = Math.Clamp(TintStrength, 0.0, 1.0);
+        SpecularIntensity = Math.Clamp(SpecularIntensity, 0.0, 1.5);
+        ChromaticDispersion = Math.Clamp(ChromaticDispersion, 0.0, 1.5);
+        CornerRadius = Math.Clamp(CornerRadius, 8.0, 40.0);
+        BevelWidth = Math.Clamp(BevelWidth, 6.0, 48.0);
+        UiScale = Math.Clamp(UiScale, 0.70, 1.50);
+        if (string.IsNullOrWhiteSpace(TintColorHex)) TintColorHex = "#2F7BFF";
+    }
+}
+
 public sealed class HudConfig
 {
+    private const string PresetCodePrefix = "COSD1:";
+
     private static readonly string PortableConfigPath = Path.Combine(AppContext.BaseDirectory, "hud_config.json");
     private static readonly string FallbackConfigDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LiquidHUD");
     private static readonly string FallbackConfigPath = Path.Combine(FallbackConfigDir, "hud_config.json");
@@ -17,8 +56,20 @@ public sealed class HudConfig
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
+    private static readonly JsonSerializerOptions CompactJsonOptions = new()
+    {
+        WriteIndented = false,
+        PropertyNameCaseInsensitive = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
     public string Language { get; set; } = string.Empty;
-    public string ThemePreset { get; set; } = "Clear";
+    public string AppTheme { get; set; } = "Dark";
+    public string RenderGpuMode { get; set; } = "Auto";
+    public bool AutoStartRtss { get; set; } = false;
+
+    public string ActivePresetName { get; set; } = "Clear Crystal";
+    public List<GlassPreset> UserPresets { get; set; } = CreateDefaultPresets();
 
     public double RefractionStrength { get; set; } = 32.0;
     public double BlurAmount { get; set; } = 10.0;
@@ -36,12 +87,12 @@ public sealed class HudConfig
     public string CustomHeaderTitle { get; set; } = string.Empty;
     public int WindowX { get; set; } = 28;
     public int WindowY { get; set; } = 28;
+    public int? SettingsWindowX { get; set; }
+    public int? SettingsWindowY { get; set; }
     public double UiScale { get; set; } = 1.0;
     public bool IsVisible { get; set; } = true;
     public bool DragMode { get; set; } = false;
-
-    [JsonIgnore]
-    public bool ClickThrough => !DragMode;
+    public bool ClickThrough { get; set; } = true;
 
     public bool VisibleInCapture { get; set; } = true;
 
@@ -115,8 +166,14 @@ public sealed class HudConfig
         else
             Language = Language.Equals("ru", StringComparison.OrdinalIgnoreCase) ? "ru" : "en";
 
-        if (string.IsNullOrWhiteSpace(ThemePreset))
-            ThemePreset = "Clear";
+        AppTheme = string.Equals(AppTheme, "Light", StringComparison.OrdinalIgnoreCase) ? "Light" : "Dark";
+
+        RenderGpuMode = RenderGpuMode?.Trim().ToLowerInvariant() switch
+        {
+            "igpu" => "iGPU",
+            "dgpu" => "dGPU",
+            _ => "Auto"
+        };
 
         RefractionStrength = Math.Clamp(RefractionStrength, 0.0, 80.0);
         BlurAmount = Math.Clamp(BlurAmount, 0.0, 36.0);
@@ -133,39 +190,139 @@ public sealed class HudConfig
         if (string.IsNullOrWhiteSpace(TintColorHex)) TintColorHex = "#2F7BFF";
         CustomHeaderTitle ??= string.Empty;
         BlacklistedProcesses ??= [];
+
+        if (UserPresets is null || UserPresets.Count == 0)
+            UserPresets = CreateDefaultPresets();
+        else
+        {
+            foreach (var p in UserPresets)
+                p.Sanitize();
+        }
+
+        if (string.IsNullOrWhiteSpace(ActivePresetName))
+            ActivePresetName = UserPresets[0].Name;
     }
 
-    public void ApplyPreset(string presetId)
-    {
-        ThemePreset = presetId;
-        switch (presetId)
+    public static List<GlassPreset> CreateDefaultPresets() =>
+    [
+        new GlassPreset
         {
-            case "Frost":
-                RefractionStrength = 24; BlurAmount = 14; FrostAmount = 0.52;
-                GlassOpacity = 0.30; DarkTint = 0.28; SpecularIntensity = 0.95;
-                ChromaticDispersion = 0.45; TintStrength = 0.0;
-                break;
-            case "Cobalt":
-                RefractionStrength = 36; BlurAmount = 11; FrostAmount = 0.20;
-                GlassOpacity = 0.22; DarkTint = 0.30; SpecularIntensity = 1.05;
-                ChromaticDispersion = 0.75; TintColorHex = "#2F7BFF"; TintStrength = 0.36;
-                break;
-            case "Amethyst":
-                RefractionStrength = 36; BlurAmount = 12; FrostAmount = 0.22;
-                GlassOpacity = 0.24; DarkTint = 0.32; SpecularIntensity = 1.00;
-                ChromaticDispersion = 0.80; TintColorHex = "#7C4DFF"; TintStrength = 0.34;
-                break;
-            case "Obsidian":
-                RefractionStrength = 28; BlurAmount = 14; FrostAmount = 0.16;
-                GlassOpacity = 0.14; DarkTint = 0.62; SpecularIntensity = 0.80;
-                ChromaticDispersion = 0.35; TintColorHex = "#141820"; TintStrength = 0.30;
-                break;
-            default:
-                ThemePreset = "Clear";
-                RefractionStrength = 32; BlurAmount = 10; FrostAmount = 0.22;
-                GlassOpacity = 0.22; DarkTint = 0.32; SpecularIntensity = 0.90;
-                ChromaticDispersion = 0.65; TintStrength = 0.0;
-                break;
+            Name = "Clear Crystal",
+            RefractionStrength = 32, BlurAmount = 10, FrostAmount = 0.22,
+            GlassOpacity = 0.22, DarkTint = 0.32, SpecularIntensity = 0.90,
+            ChromaticDispersion = 0.65, TintColorHex = "#2F7BFF", TintStrength = 0.0, UiScale = 1.0
+        },
+        new GlassPreset
+        {
+            Name = "Apple Frost",
+            RefractionStrength = 24, BlurAmount = 14, FrostAmount = 0.52,
+            GlassOpacity = 0.30, DarkTint = 0.28, SpecularIntensity = 0.95,
+            ChromaticDispersion = 0.45, TintColorHex = "#2F7BFF", TintStrength = 0.0, UiScale = 1.0
+        },
+        new GlassPreset
+        {
+            Name = "Obsidian Dark",
+            RefractionStrength = 28, BlurAmount = 14, FrostAmount = 0.16,
+            GlassOpacity = 0.14, DarkTint = 0.62, SpecularIntensity = 0.80,
+            ChromaticDispersion = 0.35, TintColorHex = "#141820", TintStrength = 0.30, UiScale = 1.0
+        }
+    ];
+
+    public GlassPreset CreatePresetFromCurrent(string name)
+    {
+        var preset = new GlassPreset
+        {
+            Name = string.IsNullOrWhiteSpace(name) ? "Custom" : name.Trim(),
+            RefractionStrength = RefractionStrength,
+            BlurAmount = BlurAmount,
+            FrostAmount = FrostAmount,
+            GlassOpacity = GlassOpacity,
+            DarkTint = DarkTint,
+            SpecularIntensity = SpecularIntensity,
+            ChromaticDispersion = ChromaticDispersion,
+            CornerRadius = CornerRadius,
+            BevelWidth = BevelWidth,
+            TintColorHex = TintColorHex,
+            TintStrength = TintStrength,
+            UiScale = UiScale
+        };
+        preset.Sanitize();
+        return preset;
+    }
+
+    public void ApplyPreset(GlassPreset preset)
+    {
+        preset.Sanitize();
+        ActivePresetName = preset.Name;
+        RefractionStrength = preset.RefractionStrength;
+        BlurAmount = preset.BlurAmount;
+        FrostAmount = preset.FrostAmount;
+        GlassOpacity = preset.GlassOpacity;
+        DarkTint = preset.DarkTint;
+        SpecularIntensity = preset.SpecularIntensity;
+        ChromaticDispersion = preset.ChromaticDispersion;
+        CornerRadius = preset.CornerRadius;
+        BevelWidth = preset.BevelWidth;
+        TintColorHex = preset.TintColorHex;
+        TintStrength = preset.TintStrength;
+        UiScale = preset.UiScale;
+        Sanitize();
+    }
+
+    public void ResetOpticsToDefault()
+    {
+        RefractionStrength = 32.0;
+        BlurAmount = 10.0;
+        FrostAmount = 0.22;
+        GlassOpacity = 0.22;
+        DarkTint = 0.32;
+        SpecularIntensity = 0.90;
+        ChromaticDispersion = 0.65;
+        CornerRadius = 24.0;
+        BevelWidth = 22.0;
+        TintColorHex = "#2F7BFF";
+        TintStrength = 0.0;
+        UiScale = 1.0;
+    }
+
+    public static string ExportPresetCode(GlassPreset preset)
+    {
+        preset.Sanitize();
+        string json = JsonSerializer.Serialize(preset, CompactJsonOptions);
+        return PresetCodePrefix + Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
+    }
+
+    public static bool TryImportPresetCode(string? raw, out GlassPreset? preset)
+    {
+        preset = null;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+
+        string trimmed = raw.Trim();
+        try
+        {
+            string json;
+            if (trimmed.StartsWith('{') && trimmed.EndsWith('}'))
+            {
+                json = trimmed;
+            }
+            else
+            {
+                string b64 = trimmed.StartsWith(PresetCodePrefix, StringComparison.OrdinalIgnoreCase)
+                    ? trimmed[PresetCodePrefix.Length..]
+                    : trimmed;
+                byte[] bytes = Convert.FromBase64String(b64);
+                json = Encoding.UTF8.GetString(bytes);
+            }
+
+            var parsed = JsonSerializer.Deserialize<GlassPreset>(json, CompactJsonOptions);
+            if (parsed is null) return false;
+            parsed.Sanitize();
+            preset = parsed;
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 

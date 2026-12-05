@@ -1,18 +1,272 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Microsoft.Graphics.Canvas;
+using Microsoft.Graphics.Canvas.Brushes;
 using Microsoft.Graphics.Canvas.Effects;
 using Microsoft.Graphics.Canvas.Geometry;
 using Microsoft.Graphics.Canvas.UI.Composition;
+using Microsoft.UI;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
+using Windows.Graphics.DirectX.Direct3D11;
 using WinRT;
 using WinUIComp = Windows.UI.Composition;
 
 namespace LiquidHUD;
+
+public sealed record GpuAdapterInfo(
+    int Index,
+    string Name,
+    uint VendorId,
+    ulong DedicatedVramBytes,
+    long Luid,
+    bool IsIntegrated);
+
+public static unsafe class GpuAdapterEnumerator
+{
+    private static readonly Guid IidDxgiFactory1 = new("770aae78-f26f-4dba-a829-253c83d1b387");
+    private static readonly Guid IidDxgiDevice = new("54ec77fa-1377-44e6-8c32-88fd5f44c84c");
+    private static readonly Guid IidDxgiAdapter1 = new("29038f61-3839-4626-91fd-086879011a05");
+    private const uint DxgiAdapterFlagSoftware = 2;
+    private const uint D3D11CreateDeviceBgraSupport = 0x20;
+    private const uint D3D11SdkVersion = 7;
+
+    public static List<GpuAdapterInfo> EnumerateAdapters()
+    {
+        var raw = new List<(int Index, string Name, uint VendorId, ulong Vram, long Luid)>();
+        Guid iidFactory = IidDxgiFactory1;
+        if (CreateDXGIFactory1(ref iidFactory, out IntPtr factory) < 0 || factory == IntPtr.Zero)
+            return [];
+
+        try
+        {
+            IntPtr* fVt = *(IntPtr**)factory;
+            var enumAdapters1 = (delegate* unmanaged[Stdcall]<IntPtr, uint, out IntPtr, int>)fVt[12];
+
+            for (uint i = 0; ; i++)
+            {
+                int hr = enumAdapters1(factory, i, out IntPtr adapter);
+                if (hr < 0 || adapter == IntPtr.Zero) break;
+
+                try
+                {
+                    IntPtr* aVt = *(IntPtr**)adapter;
+                    var getDesc1 = (delegate* unmanaged[Stdcall]<IntPtr, out DXGI_ADAPTER_DESC1, int>)aVt[10];
+                    if (getDesc1(adapter, out var desc) >= 0)
+                    {
+                        if ((desc.Flags & DxgiAdapterFlagSoftware) != 0 || desc.VendorId == 0x1414)
+                            continue;
+
+                        string name = ReadFixedString(desc.Description, 128).Trim();
+                        if (string.IsNullOrWhiteSpace(name)) name = $"GPU #{i}";
+                        raw.Add(((int)i, name, desc.VendorId, (ulong)desc.DedicatedVideoMemory, desc.AdapterLuid));
+                    }
+                }
+                finally
+                {
+                    Marshal.Release(adapter);
+                }
+            }
+        }
+        finally
+        {
+            Marshal.Release(factory);
+        }
+
+        if (raw.Count == 0) return [];
+
+        ulong maxVram = raw.Max(a => a.Vram);
+        var result = new List<GpuAdapterInfo>(raw.Count);
+        foreach (var a in raw)
+        {
+            bool isIntegrated = raw.Count > 1
+                ? (a.Vram < maxVram && (a.VendorId == 0x8086 || a.VendorId == 0x1002 || a.Vram < 2UL * 1024 * 1024 * 1024))
+                : ((a.VendorId == 0x8086 || a.VendorId == 0x1002) && a.Vram < 1536UL * 1024 * 1024);
+
+            result.Add(new GpuAdapterInfo(a.Index, a.Name, a.VendorId, a.Vram, a.Luid, isIntegrated));
+        }
+
+        return result;
+    }
+
+    public static GpuAdapterInfo? FindAdapterForMode(string mode, IReadOnlyList<GpuAdapterInfo> adapters)
+    {
+        if (adapters.Count == 0) return null;
+
+        if (string.Equals(mode, "iGPU", StringComparison.OrdinalIgnoreCase))
+            return adapters.FirstOrDefault(a => a.IsIntegrated) ?? adapters.OrderBy(a => a.DedicatedVramBytes).First();
+
+        if (string.Equals(mode, "dGPU", StringComparison.OrdinalIgnoreCase))
+            return adapters.FirstOrDefault(a => !a.IsIntegrated) ?? adapters.OrderByDescending(a => a.DedicatedVramBytes).First();
+
+        return null;
+    }
+
+    internal static CanvasDevice CreateCanvasDeviceForMode(
+        string gpuMode,
+        out IntPtr d3dDevice,
+        out IntPtr d3dContext,
+        out long adapterLuid)
+    {
+        d3dDevice = IntPtr.Zero;
+        d3dContext = IntPtr.Zero;
+        adapterLuid = 0;
+
+        IntPtr selectedAdapter = IntPtr.Zero;
+        try
+        {
+            var adapters = EnumerateAdapters();
+            var target = FindAdapterForMode(gpuMode, adapters);
+            if (target is not null)
+                selectedAdapter = AcquireAdapterByIndex((uint)target.Index);
+
+            int driverType = selectedAdapter != IntPtr.Zero ? 0 : 1; // 0 = UNKNOWN (with adapter), 1 = HARDWARE
+            int hr = D3D11CreateDevice(
+                selectedAdapter, driverType, IntPtr.Zero, D3D11CreateDeviceBgraSupport,
+                IntPtr.Zero, 0, D3D11SdkVersion,
+                out d3dDevice, out _, out d3dContext);
+
+            if (hr < 0 && selectedAdapter != IntPtr.Zero)
+            {
+                hr = D3D11CreateDevice(
+                    IntPtr.Zero, 1, IntPtr.Zero, D3D11CreateDeviceBgraSupport,
+                    IntPtr.Zero, 0, D3D11SdkVersion,
+                    out d3dDevice, out _, out d3dContext);
+            }
+
+            if (hr < 0 || d3dDevice == IntPtr.Zero)
+                return CanvasDevice.GetSharedDevice();
+
+            Guid iidDxgiDev = IidDxgiDevice;
+            if (Marshal.QueryInterface(d3dDevice, ref iidDxgiDev, out IntPtr dxgiDev) >= 0 && dxgiDev != IntPtr.Zero)
+            {
+                try
+                {
+                    adapterLuid = QueryAdapterLuidFromDxgiDevice(dxgiDev);
+
+                    if (CreateDirect3D11DeviceFromDXGIDevice(dxgiDev, out IntPtr winrtDevPtr) >= 0 && winrtDevPtr != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            var winrtDev = MarshalInterface<IDirect3DDevice>.FromAbi(winrtDevPtr);
+                            return CanvasDevice.CreateFromDirect3D11Device(winrtDev);
+                        }
+                        finally
+                        {
+                            Marshal.Release(winrtDevPtr);
+                        }
+                    }
+                }
+                finally
+                {
+                    Marshal.Release(dxgiDev);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            App.LogError("GpuAdapter.CreateDevice", ex.Message);
+        }
+        finally
+        {
+            if (selectedAdapter != IntPtr.Zero) Marshal.Release(selectedAdapter);
+        }
+
+        if (d3dContext != IntPtr.Zero) { Marshal.Release(d3dContext); d3dContext = IntPtr.Zero; }
+        if (d3dDevice != IntPtr.Zero) { Marshal.Release(d3dDevice); d3dDevice = IntPtr.Zero; }
+        return CanvasDevice.GetSharedDevice();
+    }
+
+    private static IntPtr AcquireAdapterByIndex(uint index)
+    {
+        Guid iidFactory = IidDxgiFactory1;
+        if (CreateDXGIFactory1(ref iidFactory, out IntPtr factory) < 0 || factory == IntPtr.Zero)
+            return IntPtr.Zero;
+        try
+        {
+            IntPtr* fVt = *(IntPtr**)factory;
+            var enumAdapters1 = (delegate* unmanaged[Stdcall]<IntPtr, uint, out IntPtr, int>)fVt[12];
+            return enumAdapters1(factory, index, out IntPtr adapter) >= 0 ? adapter : IntPtr.Zero;
+        }
+        finally
+        {
+            Marshal.Release(factory);
+        }
+    }
+
+    private static long QueryAdapterLuidFromDxgiDevice(IntPtr dxgiDev)
+    {
+        IntPtr* vt = *(IntPtr**)dxgiDev;
+        var getAdapter = (delegate* unmanaged[Stdcall]<IntPtr, out IntPtr, int>)vt[7];
+        if (getAdapter(dxgiDev, out IntPtr adapter) < 0 || adapter == IntPtr.Zero)
+            return 0;
+
+        try
+        {
+            Guid iidAdapter1 = IidDxgiAdapter1;
+            if (Marshal.QueryInterface(adapter, ref iidAdapter1, out IntPtr adapter1) >= 0 && adapter1 != IntPtr.Zero)
+            {
+                try
+                {
+                    IntPtr* aVt = *(IntPtr**)adapter1;
+                    var getDesc1 = (delegate* unmanaged[Stdcall]<IntPtr, out DXGI_ADAPTER_DESC1, int>)aVt[10];
+                    if (getDesc1(adapter1, out var desc) >= 0)
+                        return desc.AdapterLuid;
+                }
+                finally
+                {
+                    Marshal.Release(adapter1);
+                }
+            }
+        }
+        finally
+        {
+            Marshal.Release(adapter);
+        }
+
+        return 0;
+    }
+
+    private static string ReadFixedString(char* ptr, int maxChars)
+    {
+        int len = 0;
+        while (len < maxChars && ptr[len] != '\0') len++;
+        return new string(ptr, 0, len);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct DXGI_ADAPTER_DESC1
+    {
+        public fixed char Description[128];
+        public uint VendorId;
+        public uint DeviceId;
+        public uint SubSysId;
+        public uint Revision;
+        public nuint DedicatedVideoMemory;
+        public nuint DedicatedSystemMemory;
+        public nuint SharedSystemMemory;
+        public long AdapterLuid;
+        public uint Flags;
+    }
+
+    [DllImport("dxgi.dll")]
+    internal static extern int CreateDXGIFactory1(ref Guid riid, out IntPtr ppFactory);
+
+    [DllImport("d3d11.dll")]
+    internal static extern int D3D11CreateDevice(
+        IntPtr pAdapter, int driverType, IntPtr software, uint flags,
+        IntPtr pFeatureLevels, uint featureLevels, uint sdkVersion,
+        out IntPtr ppDevice, out int pFeatureLevel, out IntPtr ppImmediateContext);
+
+    [DllImport("d3d11.dll")]
+    internal static extern int CreateDirect3D11DeviceFromDXGIDevice(IntPtr dxgiDevice, out IntPtr graphicsDevice);
+
+    [DllImport("d3d11.dll")]
+    internal static extern int CreateDirect3D11SurfaceFromDXGISurface(IntPtr dxgiSurface, out IntPtr graphicsSurface);
+}
 
 public sealed class LiquidAdaptiveSystemBackdrop : SystemBackdrop, IDisposable
 {
@@ -55,16 +309,6 @@ public sealed class LiquidAdaptiveSystemBackdrop : SystemBackdrop, IDisposable
         base.OnTargetDisconnected(disconnectedTarget);
     }
 
-    public void SetTransparentMode()
-    {
-        if (_disposed || !_dwmBlurActive) return;
-        _dwmBlurActive = false;
-        if (_target is not null && _transparentBrush is not null)
-        {
-            try { _target.SystemBackdrop = _transparentBrush; } catch { }
-        }
-    }
-
     public void UpdateDwmBlur(int physW, int physH, double effectiveScale, HudConfig config)
     {
         if (_disposed || _target is null || _compositor is null || physW < 8 || physH < 8) return;
@@ -103,7 +347,8 @@ public sealed class LiquidAdaptiveSystemBackdrop : SystemBackdrop, IDisposable
                 _cachedRadius = radiusPx;
             }
 
-            float blur = (float)Math.Clamp((config.BlurAmount + config.FrostAmount * 6.5) * scale, 0.0, 56.0);
+            // Чистый DWM HostBackdrop -> GaussianBlur (20-30 px по умолчанию) без тёмной заливки
+            float blur = ComputeBackdropBlur(effectiveScale, config);
             var blurEffect = new GaussianBlurEffect
             {
                 Name = "Blur",
@@ -113,16 +358,7 @@ public sealed class LiquidAdaptiveSystemBackdrop : SystemBackdrop, IDisposable
                 Source = new WinUIComp.CompositionEffectSourceParameter("Backdrop")
             };
 
-            var colorGrade = new ColorMatrixEffect
-            {
-                Name = "ColorGrade",
-                ColorMatrix = LiquidGlassMath.BuildLiquidGlassColorMatrix(config.DarkTint, config.GlassOpacity, config.FrostAmount),
-                AlphaMode = CanvasAlphaMode.Premultiplied,
-                ClampOutput = true,
-                Source = blurEffect
-            };
-
-            var newFactory = _compositor.CreateEffectFactory(colorGrade, ["Blur.BlurAmount"]);
+            var newFactory = _compositor.CreateEffectFactory(blurEffect, ["Blur.BlurAmount"]);
             var newEffectBrush = newFactory.CreateBrush();
             newEffectBrush.SetSourceParameter("Backdrop", _hostBackdropBrush);
 
@@ -154,11 +390,17 @@ public sealed class LiquidAdaptiveSystemBackdrop : SystemBackdrop, IDisposable
         if (!_dwmBlurActive || _effectBrush is null) return;
         try
         {
-            float scale = (float)Math.Clamp(effectiveScale, 0.5, 4.0);
-            float blur = (float)Math.Clamp((config.BlurAmount + config.FrostAmount * 6.5) * scale, 0.0, 56.0);
-            _effectBrush.Properties.InsertScalar("Blur.BlurAmount", blur);
+            _effectBrush.Properties.InsertScalar("Blur.BlurAmount", ComputeBackdropBlur(effectiveScale, config));
         }
         catch { }
+    }
+
+    private static float ComputeBackdropBlur(double effectiveScale, HudConfig config)
+    {
+        float scale = (float)Math.Clamp(effectiveScale, 0.5, 4.0);
+        // При дефолтных BlurAmount=10, FrostAmount=0.22 даёт ~22 px живого размытия; 0 при выключенном слайдере
+        double baseBlur = config.BlurAmount > 0.05 ? (config.BlurAmount * 2.0 + config.FrostAmount * 8.0) : (config.FrostAmount * 10.0);
+        return (float)Math.Clamp(baseBlur * scale, 0.0, 64.0);
     }
 
     public void Dispose()
@@ -174,61 +416,114 @@ public sealed class LiquidAdaptiveSystemBackdrop : SystemBackdrop, IDisposable
 
 public sealed class LiquidGlassSurfaceEngine : IDisposable
 {
-    private const int CaptureMarginPx = 48;
-
     private readonly FrameworkElement _hostElement;
     private readonly LiquidAdaptiveSystemBackdrop _systemBackdrop;
+    private readonly Action<bool> _setExcludeFromCapture;
     private readonly Compositor _compositor;
-    private readonly CanvasDevice _canvasDevice;
-    private readonly CompositionGraphicsDevice _graphicsDevice;
     private readonly SpriteVisual _glassVisual;
-    private readonly HybridBackdropCapturer _capturer;
+
+    private CanvasDevice _canvasDevice = null!;
+    private IntPtr _d3dDevice;
+    private IntPtr _d3dContext;
+    private bool _ownsCanvasDevice;
+    private CompositionGraphicsDevice _graphicsDevice = null!;
+    private string _currentGpuMode = "Auto";
 
     private CompositionDrawingSurface? _outputSurface;
     private CompositionSurfaceBrush? _outputBrush;
     private int _outPhysW, _outPhysH;
 
-    private CanvasBitmap? _backdropBitmap;
-    private CanvasBitmap? _normalMapBitmap;
     private CanvasBitmap? _specularBitmap;
     private CanvasBitmap? _frostGrainBitmap;
 
     private double _cachedCornerRadius = -1, _cachedBevelWidth = -1, _cachedScale = -1;
     private double _cachedSpecular = -1, _cachedDispersion = -1;
-    private bool _dwmFallbackNotified;
     private bool _disposed;
 
     public LiquidGlassSurfaceEngine(
         FrameworkElement hostElement,
         IntPtr mainWindowHwnd,
         LiquidAdaptiveSystemBackdrop systemBackdrop,
-        Action<bool> setExcludeFromCapture)
+        Action<bool> setExcludeFromCapture,
+        string renderGpuMode = "Auto")
     {
+        _ = mainWindowHwnd;
         _hostElement = hostElement;
         _systemBackdrop = systemBackdrop;
-        _capturer = new HybridBackdropCapturer(mainWindowHwnd, setExcludeFromCapture);
+        _setExcludeFromCapture = setExcludeFromCapture;
 
         Visual hostVisual = ElementCompositionPreview.GetElementVisual(_hostElement);
         _compositor = hostVisual.Compositor;
 
-        _canvasDevice = CanvasDevice.GetSharedDevice();
-        _graphicsDevice = CanvasComposition.CreateCompositionGraphicsDevice(_compositor, _canvasDevice);
-
         _glassVisual = _compositor.CreateSpriteVisual();
         ElementCompositionPreview.SetElementChildVisual(_hostElement, _glassVisual);
+
+        InitializeDeviceResources(renderGpuMode);
+    }
+
+    private void InitializeDeviceResources(string gpuMode)
+    {
+        DisposeDeviceResources();
+
+        _currentGpuMode = gpuMode;
+        _canvasDevice = GpuAdapterEnumerator.CreateCanvasDeviceForMode(
+            gpuMode, out _d3dDevice, out _d3dContext, out _);
+        _ownsCanvasDevice = _d3dDevice != IntPtr.Zero;
+        _graphicsDevice = CanvasComposition.CreateCompositionGraphicsDevice(_compositor, _canvasDevice);
+
+        _outPhysW = _outPhysH = 0;
+        _cachedCornerRadius = _cachedBevelWidth = _cachedScale = -1;
+        _cachedSpecular = _cachedDispersion = -1;
+    }
+
+    private void DisposeDeviceResources()
+    {
+        _glassVisual.Brush = null;
+        _specularBitmap?.Dispose(); _specularBitmap = null;
+        _frostGrainBitmap?.Dispose(); _frostGrainBitmap = null;
+        _outputBrush?.Dispose(); _outputBrush = null;
+        _outputSurface?.Dispose(); _outputSurface = null;
+        _graphicsDevice?.Dispose(); _graphicsDevice = null!;
+
+        if (_ownsCanvasDevice && _canvasDevice is not null)
+        {
+            try { _canvasDevice.Dispose(); } catch { }
+        }
+        _canvasDevice = null!;
+        _ownsCanvasDevice = false;
+
+        if (_d3dContext != IntPtr.Zero) { Marshal.Release(_d3dContext); _d3dContext = IntPtr.Zero; }
+        if (_d3dDevice != IntPtr.Zero) { Marshal.Release(_d3dDevice); _d3dDevice = IntPtr.Zero; }
+    }
+
+    public void SetRenderGpuMode(string gpuMode)
+    {
+        if (_disposed) return;
+        string normalized = string.IsNullOrWhiteSpace(gpuMode) ? "Auto" : gpuMode;
+        if (string.Equals(_currentGpuMode, normalized, StringComparison.OrdinalIgnoreCase)) return;
+
+        InitializeDeviceResources(normalized);
     }
 
     public void SetCaptureVisibilityPreference(bool visibleInCapture)
     {
-        _dwmFallbackNotified = false;
-        _systemBackdrop.SetTransparentMode();
-        _capturer.SetVisibleInCapture(visibleInCapture);
+        _setExcludeFromCapture(!visibleInCapture);
     }
 
-    public void UpdateAndRender(
-        int windowX, int windowY, int physWidth, int physHeight,
-        double effectiveScale, HudConfig config,
-        bool recaptureBackdrop = true, bool opticalConfigChanged = false)
+    /// <summary>
+    /// Быстрое обновление параметров DWM-размытия без перерисовки статичной 1.0x-текстуры фаски.
+    /// </summary>
+    public void UpdateFastBlur(double effectiveScale, HudConfig config)
+    {
+        if (_disposed) return;
+        _systemBackdrop.UpdateFastDwmBlur(effectiveScale, config);
+    }
+
+    /// <summary>
+    /// Обновляет нативный DWM HostBackdropBlur и статичный 1.0x-оверлей (фаска, радужная дисперсия, Frost, тонирование).
+    /// Вызывается ТОЛЬКО при старте, изменении размера или настроек (0 вызовов в секунду во время игры).
+    /// </summary>
+    public void UpdateStaticGlass(int physWidth, int physHeight, double effectiveScale, HudConfig config)
     {
         if (_disposed || physWidth < 8 || physHeight < 8) return;
 
@@ -238,6 +533,10 @@ public sealed class LiquidGlassSurfaceEngine : IDisposable
 
         _glassVisual.Size = new Vector2(logicalW, logicalH);
 
+        // 1. Нативный DWM-композитор: живое размытие фона на 144/240 Гц силами Windows 11
+        _systemBackdrop.UpdateDwmBlur(physWidth, physHeight, effectiveScale, config);
+
+        // 2. Статичная текстура в полном разрешении 1.0x (physW x physH) поверх размытия
         EnsureOutputSurface(physWidth, physHeight);
         if (_outputSurface is null) return;
 
@@ -245,141 +544,71 @@ public sealed class LiquidGlassSurfaceEngine : IDisposable
         float radiusPx = MathF.Min((float)config.CornerRadius * scale, MathF.Min(physWidth, physHeight) * 0.5f);
         float bevelPx = Math.Clamp((float)config.BevelWidth * scale, 6f, MathF.Min(physWidth, physHeight) * 0.45f);
 
-        EnsureLensTextures(physWidth, physHeight, radiusPx, bevelPx, scale, config);
-
-        bool useDwmFallback = _capturer.IsInDwmFallbackMode;
-
-        if (!useDwmFallback && recaptureBackdrop)
-        {
-            int capW = physWidth + CaptureMarginPx * 2;
-            int capH = physHeight + CaptureMarginPx * 2;
-
-            if (_capturer.Capture(windowX - CaptureMarginPx, windowY - CaptureMarginPx, capW, capH, out byte[] pixels))
-            {
-                if (_backdropBitmap is null
-                    || (int)_backdropBitmap.SizeInPixels.Width != capW
-                    || (int)_backdropBitmap.SizeInPixels.Height != capH)
-                {
-                    _backdropBitmap?.Dispose();
-                    _backdropBitmap = CanvasBitmap.CreateFromBytes(
-                        _canvasDevice, pixels, capW, capH,
-                        Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized, 96f);
-                }
-                else
-                {
-                    _backdropBitmap.SetPixelBytes(pixels);
-                }
-            }
-
-            useDwmFallback = _capturer.IsInDwmFallbackMode;
-        }
-
-        if (useDwmFallback)
-        {
-            if (!_dwmFallbackNotified || opticalConfigChanged)
-            {
-                _dwmFallbackNotified = true;
-                _systemBackdrop.UpdateDwmBlur(physWidth, physHeight, effectiveScale, config);
-            }
-            else
-            {
-                _systemBackdrop.UpdateFastDwmBlur(effectiveScale, config);
-            }
-        }
-        else if (_dwmFallbackNotified)
-        {
-            _dwmFallbackNotified = false;
-            _systemBackdrop.SetTransparentMode();
-        }
+        EnsureOverlayTextures(physWidth, physHeight, radiusPx, bevelPx, scale, config);
 
         using var ds = CanvasComposition.CreateDrawingSession(_outputSurface);
-        ds.Clear(Windows.UI.Color.FromArgb(0, 0, 0, 0));
+        ds.Clear(Colors.Transparent);
 
         using var clipGeo = CanvasGeometry.CreateRoundedRectangle(
             _canvasDevice, new Rect(0, 0, physWidth, physHeight), radiusPx, radiusPx);
 
         float frost = (float)Math.Clamp(config.FrostAmount, 0.0, 1.0);
+        float darkTint = (float)Math.Clamp(config.DarkTint, 0.0, 0.80);
+        float glassOpacity = (float)Math.Clamp(config.GlassOpacity, 0.02, 0.70);
         float tintStrength = (float)Math.Clamp(config.TintStrength, 0.0, 1.0);
 
         using (ds.CreateLayer(1f, clipGeo))
         {
-            if (!useDwmFallback && _backdropBitmap is not null && _normalMapBitmap is not null)
-                DrawRefractedBackdrop(ds, scale, frost, config);
-
-            if (tintStrength > 0.005f)
+            // Мягкое регулируемое затемнение (не перекрывает прозрачность фона)
+            if (darkTint > 0.01f)
             {
-                var (tr, tg, tb) = config.GetTintRgb();
-                byte tintAlpha = (byte)Math.Clamp(MathF.Round(tintStrength * 148f), 0, 170);
-                ds.FillRectangle(0, 0, physWidth, physHeight, Windows.UI.Color.FromArgb(tintAlpha, tr, tg, tb));
+                byte darkAlpha = (byte)Math.Clamp(MathF.Round(darkTint * 105f), 0, 115);
+                ds.FillRectangle(0, 0, physWidth, physHeight, Windows.UI.Color.FromArgb(darkAlpha, 10, 14, 22));
             }
 
-            if (frost > 0.01f)
-            {
-                byte veilAlpha = (byte)Math.Clamp(MathF.Round(frost * 52f), 0, 90);
-                ds.FillRectangle(0, 0, physWidth, physHeight, Windows.UI.Color.FromArgb(veilAlpha, 240, 245, 255));
+            // Мягкий стеклянный градиент заливки (~35°) от 8–18% (сверху-слева) к 2–5% (снизу-справа)
+            var (tr, tg, tb) = config.GetTintRgb();
+            float tintMix = tintStrength > 0.01f ? Math.Clamp(tintStrength * 0.78f, 0f, 0.78f) : 0f;
+            byte gr = (byte)MathF.Round(255f * (1f - tintMix) + tr * tintMix);
+            byte gg = (byte)MathF.Round(255f * (1f - tintMix) + tg * tintMix);
+            byte gb = (byte)MathF.Round(255f * (1f - tintMix) + tb * tintMix);
 
-                if (_frostGrainBitmap is not null)
-                {
-                    ds.DrawImage(
-                        _frostGrainBitmap,
-                        new Rect(0, 0, physWidth, physHeight),
-                        new Rect(0, 0, _frostGrainBitmap.SizeInPixels.Width, _frostGrainBitmap.SizeInPixels.Height),
-                        frost * 0.28f);
-                }
+            float densityFactor = Math.Clamp((glassOpacity - 0.02f) / 0.68f * 0.65f + frost * 0.35f, 0f, 1f);
+            float topAlphaF = Math.Clamp(0.08f + densityFactor * 0.14f + tintStrength * 0.08f, 0.04f, 0.34f);
+            float midAlphaF = topAlphaF * 0.52f;
+            float botAlphaF = Math.Clamp(0.02f + densityFactor * 0.04f + tintStrength * 0.03f, 0.015f, 0.14f);
+
+            var gradStops = new CanvasGradientStop[]
+            {
+                new() { Position = 0.0f, Color = Windows.UI.Color.FromArgb((byte)MathF.Round(topAlphaF * 255f), gr, gg, gb) },
+                new() { Position = 0.45f, Color = Windows.UI.Color.FromArgb((byte)MathF.Round(midAlphaF * 255f), gr, gg, gb) },
+                new() { Position = 1.0f, Color = Windows.UI.Color.FromArgb((byte)MathF.Round(botAlphaF * 255f), gr, gg, gb) }
+            };
+
+            // Направление ~35° от левого верхнего угла к правому нижнему
+            float dx = physWidth;
+            float dy = physWidth * MathF.Tan(35f * MathF.PI / 180f);
+            using var glassGrad = new CanvasLinearGradientBrush(_canvasDevice, gradStops)
+            {
+                StartPoint = new Vector2(0f, 0f),
+                EndPoint = new Vector2(dx, MathF.Min(physHeight * 1.15f, dy))
+            };
+            ds.FillRectangle(0, 0, physWidth, physHeight, glassGrad);
+
+            // Лёгкое матовое зерно (Frost)
+            if (frost > 0.01f && _frostGrainBitmap is not null)
+            {
+                ds.DrawImage(
+                    _frostGrainBitmap,
+                    new Rect(0, 0, physWidth, physHeight),
+                    new Rect(0, 0, _frostGrainBitmap.SizeInPixels.Width, _frostGrainBitmap.SizeInPixels.Height),
+                    frost * 0.24f);
             }
         }
 
+        // Объёмная двойная стеклянная фаска (тонкий внешний блик 1.2 px + мягкое внутреннее свечение 3–4 px)
         if (_specularBitmap is not null && config.SpecularIntensity > 0.005)
             ds.DrawImage(_specularBitmap, new Rect(0, 0, physWidth, physHeight));
-    }
-
-    private void DrawRefractedBackdrop(CanvasDrawingSession ds, float scale, float frost, HudConfig config)
-    {
-        using var alignedBackdrop = new Transform2DEffect
-        {
-            Source = _backdropBitmap!,
-            TransformMatrix = Matrix3x2.CreateTranslation(-CaptureMarginPx, -CaptureMarginPx),
-            InterpolationMode = CanvasImageInterpolation.Linear
-        };
-
-        float effectiveBlur = (float)Math.Clamp((config.BlurAmount + frost * 6.5) * scale, 0.0, 56.0);
-        using var blurEffect = new GaussianBlurEffect
-        {
-            Source = alignedBackdrop,
-            BlurAmount = effectiveBlur,
-            BorderMode = EffectBorderMode.Hard,
-            Optimization = EffectOptimization.Balanced
-        };
-
-        float refraction = (float)Math.Clamp(config.RefractionStrength * scale, 0.0, 120.0);
-        float dispersion = (float)Math.Clamp(config.ChromaticDispersion, 0.0, 1.5);
-        Matrix5x4 gradeMatrix = LiquidGlassMath.BuildLiquidGlassColorMatrix(config.DarkTint, config.GlassOpacity, frost);
-
-        if (refraction > 0.25f && dispersion > 0.04f)
-        {
-            float delta = 0.16f * dispersion;
-
-            using var dispR = new DisplacementMapEffect { Source = blurEffect, Displacement = _normalMapBitmap!, Amount = refraction * (1f + delta), XChannelSelect = EffectChannelSelect.Red, YChannelSelect = EffectChannelSelect.Green };
-            using var isoR = new ColorMatrixEffect { Source = dispR, AlphaMode = CanvasAlphaMode.Premultiplied, ClampOutput = true, ColorMatrix = new Matrix5x4 { M11 = 1f, M44 = 1f } };
-
-            using var dispG = new DisplacementMapEffect { Source = blurEffect, Displacement = _normalMapBitmap!, Amount = refraction, XChannelSelect = EffectChannelSelect.Red, YChannelSelect = EffectChannelSelect.Green };
-            using var isoG = new ColorMatrixEffect { Source = dispG, AlphaMode = CanvasAlphaMode.Premultiplied, ClampOutput = true, ColorMatrix = new Matrix5x4 { M22 = 1f, M44 = 1f } };
-
-            using var dispB = new DisplacementMapEffect { Source = blurEffect, Displacement = _normalMapBitmap!, Amount = refraction * MathF.Max(0f, 1f - delta), XChannelSelect = EffectChannelSelect.Red, YChannelSelect = EffectChannelSelect.Green };
-            using var isoB = new ColorMatrixEffect { Source = dispB, AlphaMode = CanvasAlphaMode.Premultiplied, ClampOutput = true, ColorMatrix = new Matrix5x4 { M33 = 1f, M44 = 1f } };
-
-            using var blendRG = new BlendEffect { Background = isoR, Foreground = isoG, Mode = BlendEffectMode.LinearDodge };
-            using var blendRGB = new BlendEffect { Background = blendRG, Foreground = isoB, Mode = BlendEffectMode.LinearDodge };
-            using var graded = new ColorMatrixEffect { Source = blendRGB, AlphaMode = CanvasAlphaMode.Premultiplied, ClampOutput = true, ColorMatrix = gradeMatrix };
-
-            ds.DrawImage(graded);
-        }
-        else
-        {
-            using var disp = new DisplacementMapEffect { Source = blurEffect, Displacement = _normalMapBitmap!, Amount = refraction, XChannelSelect = EffectChannelSelect.Red, YChannelSelect = EffectChannelSelect.Green };
-            using var graded = new ColorMatrixEffect { Source = disp, AlphaMode = CanvasAlphaMode.Premultiplied, ClampOutput = true, ColorMatrix = gradeMatrix };
-            ds.DrawImage(graded);
-        }
     }
 
     private void EnsureOutputSurface(int physW, int physH)
@@ -405,14 +634,14 @@ public sealed class LiquidGlassSurfaceEngine : IDisposable
         _outPhysH = physH;
     }
 
-    private void EnsureLensTextures(int physW, int physH, float radiusPx, float bevelPx, float scale, HudConfig config)
+    private void EnsureOverlayTextures(int physW, int physH, float radiusPx, float bevelPx, float scale, HudConfig config)
     {
-        bool geomChanged = _normalMapBitmap is null
-            || (int)_normalMapBitmap.SizeInPixels.Width != physW
-            || (int)_normalMapBitmap.SizeInPixels.Height != physH
+        bool geomChanged = _frostGrainBitmap is null
+            || (int)_frostGrainBitmap.SizeInPixels.Width != physW
+            || (int)_frostGrainBitmap.SizeInPixels.Height != physH
             || Math.Abs(_cachedCornerRadius - config.CornerRadius) > 0.1
             || Math.Abs(_cachedBevelWidth - config.BevelWidth) > 0.1
-            || Math.Abs(_cachedScale - scale) > 0.01;
+            || Math.Abs(_cachedScale - scale) > 0.005;
 
         bool specChanged = geomChanged
             || _specularBitmap is null
@@ -424,10 +653,6 @@ public sealed class LiquidGlassSurfaceEngine : IDisposable
             _cachedCornerRadius = config.CornerRadius;
             _cachedBevelWidth = config.BevelWidth;
             _cachedScale = scale;
-
-            byte[] normalPixels = LiquidGlassMath.GenerateConvexLensNormalMapBytes(physW, physH, radiusPx, bevelPx);
-            _normalMapBitmap?.Dispose();
-            _normalMapBitmap = CanvasBitmap.CreateFromBytes(_canvasDevice, normalPixels, physW, physH, Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized, 96f);
 
             byte[] grainPixels = LiquidGlassMath.GenerateFrostGrainBytes(physW, physH);
             _frostGrainBitmap?.Dispose();
@@ -454,315 +679,9 @@ public sealed class LiquidGlassSurfaceEngine : IDisposable
         if (_disposed) return;
         _disposed = true;
         ElementCompositionPreview.SetElementChildVisual(_hostElement, null);
-        _glassVisual.Brush = null;
-        _backdropBitmap?.Dispose(); _normalMapBitmap?.Dispose(); _specularBitmap?.Dispose(); _frostGrainBitmap?.Dispose();
-        _outputBrush?.Dispose(); _outputSurface?.Dispose(); _glassVisual.Dispose(); _graphicsDevice.Dispose(); _capturer.Dispose();
+        DisposeDeviceResources();
+        _glassVisual.Dispose();
     }
-}
-
-internal sealed class HybridBackdropCapturer : IDisposable
-{
-    private readonly IntPtr _mainHwnd;
-    private readonly Action<bool> _setExcludeFromCapture;
-    private readonly ScreenRegionCapturer _bitBltCapturer = new();
-
-    private MagnificationCapturer? _magCapturer;
-    private bool _wantVisibleInCapture = true;
-    private bool _magFailed;
-    private int _magMissCount;
-    private bool _disposed;
-
-    public bool IsInDwmFallbackMode => _wantVisibleInCapture && _magFailed;
-
-    public HybridBackdropCapturer(IntPtr mainHwnd, Action<bool> setExcludeFromCapture)
-    {
-        _mainHwnd = mainHwnd;
-        _setExcludeFromCapture = setExcludeFromCapture;
-    }
-
-    public void SetVisibleInCapture(bool visibleInCapture)
-    {
-        _wantVisibleInCapture = visibleInCapture;
-        _magFailed = false;
-        _magMissCount = 0;
-
-        if (_wantVisibleInCapture)
-        {
-            _setExcludeFromCapture(false);
-        }
-        else
-        {
-            _magCapturer?.Dispose();
-            _magCapturer = null;
-            _setExcludeFromCapture(true);
-        }
-    }
-
-    public bool Capture(int x, int y, int width, int height, out byte[] pixels)
-    {
-        if (_wantVisibleInCapture)
-        {
-            if (_magFailed) { pixels = []; return false; }
-
-            try
-            {
-                _magCapturer ??= new MagnificationCapturer(_mainHwnd);
-                if (_magCapturer.Capture(x, y, width, height, out pixels))
-                {
-                    _magMissCount = 0;
-                    return true;
-                }
-            }
-            catch (Exception ex) { App.LogError("MagnifierInit", ex.Message); _magMissCount = 99; }
-
-            _magMissCount++;
-            if (_magMissCount >= 3)
-            {
-                _magFailed = true;
-                _magCapturer?.Dispose();
-                _magCapturer = null;
-                _setExcludeFromCapture(false);
-            }
-
-            pixels = [];
-            return false;
-        }
-
-        return _bitBltCapturer.Capture(x, y, width, height, out pixels);
-    }
-
-    public void Dispose()
-    {
-        if (_disposed) return;
-        _disposed = true;
-        _magCapturer?.Dispose();
-        _bitBltCapturer.Dispose();
-    }
-}
-
-internal sealed unsafe class MagnificationCapturer : IDisposable
-{
-    private const uint WsPopup = 0x80000000;
-    private const uint WsChild = 0x40000000;
-    private const uint WsVisible = 0x10000000;
-    private const uint WsClipChildren = 0x02000000;
-    private const uint WsExLayered = 0x00080000;
-    private const uint WsExTransparent = 0x00000020;
-    private const uint WsExToolWindow = 0x00000080;
-    private const uint WsExNoActivate = 0x08000000;
-    private const uint LwaAlpha = 0x00000002;
-    private const int SwShowNoActivate = 4;
-    private const uint MwFilterModeExclude = 0;
-
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private delegate bool MagImageScalingCallback(
-        IntPtr hwnd, IntPtr srcdata, MAGIMAGEHEADER srcheader,
-        IntPtr destdata, MAGIMAGEHEADER destheader,
-        RECT unclipped, RECT clipped, IntPtr dirty);
-
-    private readonly IntPtr _mainHwnd;
-    private readonly MagImageScalingCallback _callbackDelegate;
-
-    private bool _magInitialized;
-    private IntPtr _hostHwnd, _magHwnd;
-    private int _width, _height;
-    private byte[] _managedBuffer = [];
-    private bool _gotFrameThisCall;
-    private bool _disposed;
-
-    public MagnificationCapturer(IntPtr mainHwnd)
-    {
-        _mainHwnd = mainHwnd;
-        _callbackDelegate = OnMagImageScaling;
-        _magInitialized = MagInitialize();
-        if (!_magInitialized) throw new InvalidOperationException("MagInitialize failed.");
-    }
-
-    public bool Capture(int x, int y, int width, int height, out byte[] pixels)
-    {
-        pixels = _managedBuffer;
-        if (_disposed || !_magInitialized || width <= 0 || height <= 0) return false;
-
-        EnsureWindows(width, height);
-        if (_magHwnd == IntPtr.Zero) return false;
-
-        _gotFrameThisCall = false;
-        var srcRect = new RECT { Left = x, Top = y, Right = x + width, Bottom = y + height };
-        _ = MagSetWindowSource(_magHwnd, srcRect);
-        _ = InvalidateRect(_magHwnd, IntPtr.Zero, false);
-        _ = UpdateWindow(_magHwnd);
-
-        pixels = _managedBuffer;
-        return _gotFrameThisCall;
-    }
-
-    private void EnsureWindows(int width, int height)
-    {
-        if (_magHwnd != IntPtr.Zero && _width == width && _height == height) return;
-
-        if (_hostHwnd == IntPtr.Zero)
-        {
-            _hostHwnd = CreateWindowExW(
-                WsExLayered | WsExTransparent | WsExToolWindow | WsExNoActivate,
-                "STATIC", string.Empty, WsPopup | WsClipChildren,
-                0, 0, width, height,
-                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-
-            if (_hostHwnd == IntPtr.Zero) return;
-
-            _ = SetLayeredWindowAttributes(_hostHwnd, 0, 1, LwaAlpha);
-            _ = ShowWindow(_hostHwnd, SwShowNoActivate);
-
-            _magHwnd = CreateWindowExW(
-                0, "Magnifier", string.Empty, WsChild | WsVisible,
-                0, 0, width, height,
-                _hostHwnd, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-
-            if (_magHwnd == IntPtr.Zero) return;
-
-            IntPtr[] exclude = [_mainHwnd, _hostHwnd];
-            _ = MagSetWindowFilterList(_magHwnd, MwFilterModeExclude, exclude.Length, exclude);
-            _ = MagSetImageScalingCallback(_magHwnd, _callbackDelegate);
-        }
-        else
-        {
-            _ = SetWindowPos(_hostHwnd, IntPtr.Zero, 0, 0, width, height, 0x0014);
-            _ = SetWindowPos(_magHwnd, IntPtr.Zero, 0, 0, width, height, 0x0014);
-        }
-
-        _width = width;
-        _height = height;
-        _managedBuffer = new byte[width * height * 4];
-    }
-
-    private bool OnMagImageScaling(
-        IntPtr hwnd, IntPtr srcdata, MAGIMAGEHEADER srcheader,
-        IntPtr destdata, MAGIMAGEHEADER destheader,
-        RECT unclipped, RECT clipped, IntPtr dirty)
-    {
-        if (srcdata == IntPtr.Zero || srcheader.width == 0 || srcheader.height == 0 || _managedBuffer.Length == 0)
-            return false;
-
-        int copyW = Math.Min((int)srcheader.width, _width);
-        int copyH = Math.Min((int)srcheader.height, _height);
-        int srcStride = (int)srcheader.stride;
-        if (srcStride < copyW * 4) return false;
-
-        // Windows Magnification API всегда отдаёт пиксели в порядке BGRA (несмотря на GUID RGBA в заголовке) — не меняем R и B!
-        fixed (byte* dstBase = _managedBuffer)
-        {
-            byte* srcBase = (byte*)srcdata + srcheader.offset;
-            for (int y = 0; y < copyH; y++)
-            {
-                uint* srcRow = (uint*)(srcBase + y * srcStride);
-                uint* dstRow = (uint*)(dstBase + y * _width * 4);
-                for (int x = 0; x < copyW; x++)
-                    dstRow[x] = srcRow[x] | 0xFF000000u;
-            }
-        }
-
-        _gotFrameThisCall = true;
-        return true;
-    }
-
-    public void Dispose()
-    {
-        if (_disposed) return;
-        _disposed = true;
-        if (_magHwnd != IntPtr.Zero) { _ = MagSetImageScalingCallback(_magHwnd, null); _ = DestroyWindow(_magHwnd); _magHwnd = IntPtr.Zero; }
-        if (_hostHwnd != IntPtr.Zero) { _ = DestroyWindow(_hostHwnd); _hostHwnd = IntPtr.Zero; }
-        if (_magInitialized) { _ = MagUninitialize(); _magInitialized = false; }
-    }
-
-    [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
-    [StructLayout(LayoutKind.Sequential)] private struct MAGIMAGEHEADER { public uint width, height; public Guid format; public uint stride, offset; public nuint cbSize; }
-
-    [DllImport("Magnification.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool MagInitialize();
-    [DllImport("Magnification.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool MagUninitialize();
-    [DllImport("Magnification.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool MagSetWindowSource(IntPtr hwnd, RECT rect);
-    [DllImport("Magnification.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool MagSetWindowFilterList(IntPtr hwnd, uint dwFilterMode, int count, IntPtr[] pHWND);
-    [DllImport("Magnification.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool MagSetImageScalingCallback(IntPtr hwnd, MagImageScalingCallback? callback);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr CreateWindowExW(uint dwExStyle, string lpClassName, string lpWindowName, uint dwStyle, int x, int y, int nWidth, int nHeight, IntPtr hWndParent, IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
-    [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hWnd);
-    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-    [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
-    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
-    [DllImport("user32.dll")] private static extern bool InvalidateRect(IntPtr hWnd, IntPtr lpRect, bool bErase);
-    [DllImport("user32.dll")] private static extern bool UpdateWindow(IntPtr hWnd);
-}
-
-internal sealed unsafe class ScreenRegionCapturer : IDisposable
-{
-    private const uint SrcCopy = 0x00CC0020;
-    private IntPtr _memDc, _hBitmap, _oldBitmap, _bitsPtr;
-    private int _width, _height;
-    private byte[] _managedBuffer = [];
-    private bool _disposed;
-
-    public bool Capture(int x, int y, int width, int height, out byte[] pixels)
-    {
-        pixels = _managedBuffer;
-        if (_disposed || width <= 0 || height <= 0) return false;
-        EnsureDib(width, height);
-        if (_memDc == IntPtr.Zero || _bitsPtr == IntPtr.Zero) return false;
-
-        IntPtr screenDc = GetDC(IntPtr.Zero);
-        if (screenDc == IntPtr.Zero) return false;
-        try { if (!BitBlt(_memDc, 0, 0, width, height, screenDc, x, y, SrcCopy)) return false; }
-        finally { _ = ReleaseDC(IntPtr.Zero, screenDc); }
-
-        int count = width * height;
-        fixed (byte* dstBytes = _managedBuffer)
-        {
-            uint* src = (uint*)_bitsPtr, dst = (uint*)dstBytes;
-            for (int i = 0; i < count; i++) dst[i] = src[i] | 0xFF000000u;
-        }
-        pixels = _managedBuffer;
-        return true;
-    }
-
-    private void EnsureDib(int width, int height)
-    {
-        if (_width == width && _height == height && _memDc != IntPtr.Zero) return;
-        ReleaseGdi();
-        IntPtr screenDc = GetDC(IntPtr.Zero);
-        if (screenDc == IntPtr.Zero) return;
-        try
-        {
-            _memDc = CreateCompatibleDC(screenDc);
-            if (_memDc == IntPtr.Zero) return;
-            var bmi = new BITMAPINFO { bmiHeader = new BITMAPINFOHEADER { biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(), biWidth = width, biHeight = -height, biPlanes = 1, biBitCount = 32 } };
-            _hBitmap = CreateDIBSection(_memDc, ref bmi, 0, out _bitsPtr, IntPtr.Zero, 0);
-            if (_hBitmap == IntPtr.Zero || _bitsPtr == IntPtr.Zero) { ReleaseGdi(); return; }
-            _oldBitmap = SelectObject(_memDc, _hBitmap);
-            _width = width; _height = height;
-            _managedBuffer = new byte[width * height * 4];
-        }
-        finally { _ = ReleaseDC(IntPtr.Zero, screenDc); }
-    }
-
-    private void ReleaseGdi()
-    {
-        if (_memDc != IntPtr.Zero && _oldBitmap != IntPtr.Zero) { SelectObject(_memDc, _oldBitmap); _oldBitmap = IntPtr.Zero; }
-        if (_hBitmap != IntPtr.Zero) { DeleteObject(_hBitmap); _hBitmap = IntPtr.Zero; }
-        if (_memDc != IntPtr.Zero) { DeleteDC(_memDc); _memDc = IntPtr.Zero; }
-        _bitsPtr = IntPtr.Zero; _width = _height = 0;
-    }
-
-    public void Dispose() { if (!_disposed) { _disposed = true; ReleaseGdi(); } }
-
-    [StructLayout(LayoutKind.Sequential)] private struct BITMAPINFOHEADER { public uint biSize; public int biWidth, biHeight; public ushort biPlanes, biBitCount; public uint biCompression, biSizeImage; public int biXPelsPerMeter, biYPelsPerMeter; public uint biClrUsed, biClrImportant; }
-    [StructLayout(LayoutKind.Sequential)] private struct BITMAPINFO { public BITMAPINFOHEADER bmiHeader; public uint bmiColors; }
-
-    [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
-    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
-    [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
-    [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr hdc);
-    [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
-    [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr h);
-    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr ho);
-    [DllImport("gdi32.dll")] private static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int width, int height, IntPtr hdcSrc, int xSrc, int ySrc, uint rop);
 }
 
 internal sealed unsafe class D3D11SurfaceUploader : IDisposable
@@ -952,16 +871,22 @@ internal static class LiquidGlassMath
                 float gLen = MathF.Sqrt(gx * gx + gy * gy);
                 float nx = gLen > 1e-5f ? gx / gLen : 0f, ny = gLen > 1e-5f ? gy / gLen : 0f;
                 float dotMain = nx * lx + ny * ly;
-                float directional = Math.Clamp(0.18f + MathF.Pow(MathF.Max(0f, dotMain * 0.65f + 0.35f), 2.1f) * 0.88f + MathF.Pow(MathF.Max(0f, -dotMain * 0.65f + 0.35f), 2.8f) * 0.52f, 0f, 1.25f);
-                float baseWhite = (MathF.Exp(-MathF.Pow((d - 1.05f) / 0.95f, 2f)) * 0.78f * directional + MathF.Exp(-d / MathF.Max(3.5f, bevelWidth * 0.28f)) * 0.20f * directional + MathF.Pow(MathF.Max(0f, 1f - vNorm * 2.4f), 2.2f) * 0.055f) * specStrength;
-                float dispScale = dispersion * 0.28f * directional;
-                float prismOuter = MathF.Exp(-MathF.Pow((d - 1.9f) / 1.15f, 2f)) * dispScale;
-                float prismInner = MathF.Exp(-MathF.Pow((d - 3.3f) / 1.45f, 2f)) * dispScale;
-                float warmTint = dotMain >= 0f ? prismInner : prismOuter;
-                float coolTint = dotMain >= 0f ? prismOuter : prismInner;
-                float r = (baseWhite + warmTint * 0.95f + coolTint * 0.10f) * insideMask;
-                float g = (baseWhite + warmTint * 0.55f + coolTint * 0.75f) * insideMask;
-                float b = (baseWhite + warmTint * 0.15f + coolTint * 1.05f) * insideMask;
+                // Яркий хрустальный блик сверху-слева и мягкий встречный отблеск снизу-справа (как на референсе Glass Morphism)
+                float topLeftLight = MathF.Pow(MathF.Max(0f, dotMain * 0.65f + 0.35f), 2.0f);
+                float botRightLight = MathF.Pow(MathF.Max(0f, -dotMain * 0.65f + 0.35f), 2.4f);
+                float directional = Math.Clamp(0.24f + topLeftLight * 0.90f + botRightLight * 0.52f, 0f, 1.25f);
+
+                // 1) Тонкий чёткий внешний блик по периметру (~1.2 px)
+                float outerRim = MathF.Exp(-MathF.Pow((d - 0.65f) / 0.44f, 2f)) * 0.92f * directional;
+                // 2) Вторая полированная внутренняя кромка + мягкое внутреннее свечение (3–4 px) для объёма толстого стекла
+                float innerBevel = MathF.Exp(-MathF.Pow((d - 3.2f) / 1.15f, 2f)) * 0.34f * directional;
+                float innerGlow = MathF.Exp(-MathF.Pow((d - 4.2f) / 2.2f, 2f)) * 0.14f * directional;
+                float topSheen = MathF.Pow(MathF.Max(0f, 1f - vNorm * 2.8f), 2.6f) * 0.03f;
+
+                float baseWhite = (outerRim + innerBevel + innerGlow + topSheen) * specStrength;
+                float r = baseWhite * insideMask;
+                float g = baseWhite * insideMask;
+                float b = MathF.Min(1f, baseWhite * 1.03f) * insideMask;
                 float a = Math.Clamp(MathF.Max(r, MathF.Max(g, b)), 0f, 1f);
                 int idx = row + x * 4;
                 bgra[idx + 0] = (byte)MathF.Round(Math.Clamp(b, 0f, a) * 255f);

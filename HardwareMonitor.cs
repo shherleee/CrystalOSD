@@ -95,20 +95,43 @@ public sealed class HardwareMonitor : IDisposable
     private Task? _workerTask;
     private bool _disposed;
 
+    private static readonly string[] BuiltInIgnoredProcesses =
+    [
+        // Браузеры
+        "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe", "operagx.exe", "brave.exe",
+        "vivaldi.exe", "yandex.exe", "browser.exe", "arc.exe", "zen.exe", "waterfox.exe", "librewolf.exe",
+        // Мессенджеры и лаунчеры
+        "discord.exe", "discordptb.exe", "discordcanary.exe", "telegram.exe", "spotify.exe",
+        "steam.exe", "steamwebhelper.exe", "steamservice.exe", "epicgameslauncher.exe", "epicwebhelper.exe",
+        "battle.net.exe", "eadesktop.exe", "ubisoftconnect.exe", "upc.exe", "gogalaxy.exe", "riotclientux.exe",
+        // Проводник и системные окна Windows
+        "explorer.exe", "dwm.exe", "shellexperiencehost.exe", "startmenuexperiencehost.exe",
+        "searchhost.exe", "searchapp.exe", "applicationframehost.exe", "textinputhost.exe",
+        "lockapp.exe", "systemsettings.exe", "taskmgr.exe", "windowsterminal.exe",
+        // Оверлеи и утилиты захвата
+        "rtss.exe", "rtsshooksloader64.exe", "rtsshooksloader.exe", "msi afterburner.exe", "msiafterburner.exe",
+        "nvidia overlay.exe", "nvidia share.exe", "nvcontainer.exe", "geforceexperience.exe",
+        "radeonsoftware.exe", "amddvr.exe", "gamebar.exe", "xboxgamebar.exe", "gamebarpresencewriter.exe",
+        "overwolf.exe", "overwolfbrowser.exe", "obs64.exe", "obs32.exe", "streamlabs obs.exe",
+        "medal.exe", "medalencoder.exe", "wallpaper32.exe", "wallpaper64.exe", "lively.exe",
+        "liquidhud.exe", "crystalosd.exe"
+    ];
+
     public HardwareMonitor(HudConfig config)
     {
         _config = config;
         RebuildBlacklist();
-        _rtssInstalled = CheckRtssInstalled();
+        _rtssInstalled = FindRtssExecutablePath() is not null;
         InitializeSensors();
     }
 
     public TelemetrySnapshot GetSnapshot() => Volatile.Read(ref _latestSnapshot);
     public RtssStatus CurrentRtssStatus => GetSnapshot().RtssStatus;
+    public bool IsRtssInstalled => _rtssInstalled;
 
     public void RebuildBlacklist()
     {
-        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var set = new HashSet<string>(BuiltInIgnoredProcesses, StringComparer.OrdinalIgnoreCase);
         foreach (var item in _config.BlacklistedProcesses)
             if (!string.IsNullOrWhiteSpace(item)) set.Add(item.Trim());
         lock (_stateLock) _blacklist = set;
@@ -117,28 +140,72 @@ public sealed class HardwareMonitor : IDisposable
     public void Start()
     {
         if (_workerTask is not null) return;
+
+        if (_config.AutoStartRtss && _rtssInstalled && !IsRtssMemoryLive())
+            _ = Task.Run(TryStartRtssBackground);
+
         _workerTask = Task.Run(() => PollLoopAsync(_cts.Token));
     }
 
-    private static bool CheckRtssInstalled()
+    public bool TryStartRtssBackground()
     {
         try
         {
-            if (File.Exists(@"C:\Program Files (x86)\RivaTuner Statistics Server\RTSS.exe")
-                || File.Exists(@"C:\Program Files\RivaTuner Statistics Server\RTSS.exe"))
+            if (IsRtssMemoryLive() || Process.GetProcessesByName("RTSS").Length > 0)
                 return true;
+
+            string? rtssPath = FindRtssExecutablePath();
+            if (string.IsNullOrWhiteSpace(rtssPath) || !File.Exists(rtssPath))
+                return false;
+
+            var psi = new ProcessStartInfo(rtssPath)
+            {
+                UseShellExecute = true,
+                WindowStyle = ProcessWindowStyle.Minimized,
+                WorkingDirectory = Path.GetDirectoryName(rtssPath) ?? string.Empty
+            };
+            Process.Start(psi);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            App.LogError("RTSS.AutoStart", ex.Message);
+            return false;
+        }
+    }
+
+    private static string? FindRtssExecutablePath()
+    {
+        try
+        {
+            string[] candidates =
+            [
+                @"C:\Program Files (x86)\RivaTuner Statistics Server\RTSS.exe",
+                @"C:\Program Files\RivaTuner Statistics Server\RTSS.exe"
+            ];
+
+            foreach (string c in candidates)
+                if (File.Exists(c)) return c;
 
             foreach (string path in new[] { @"SOFTWARE\WOW6432Node\Unwinder\RTSS", @"SOFTWARE\Unwinder\RTSS" })
             {
                 using var key = Registry.LocalMachine.OpenSubKey(path);
                 if (key is null) continue;
                 string? installPath = key.GetValue("InstallPath") as string ?? key.GetValue("InstallDir") as string;
-                if (!string.IsNullOrWhiteSpace(installPath)) return true;
+                if (string.IsNullOrWhiteSpace(installPath)) continue;
+
+                if (installPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(installPath))
+                    return installPath;
+
+                string exe = Path.Combine(installPath, "RTSS.exe");
+                if (File.Exists(exe)) return exe;
             }
         }
         catch { }
-        return false;
+        return null;
     }
+
+    private static bool CheckRtssInstalled() => FindRtssExecutablePath() is not null;
 
     private void InitializeSensors()
     {
@@ -282,7 +349,14 @@ public sealed class HardwareMonitor : IDisposable
             HashSet<string> blacklist;
             lock (_stateLock) blacklist = _blacklist;
 
-            bool found = false, bestIsFg = false;
+            bool hasFgGame = false;
+            uint fgPid = 0, fgTime0 = 0, fgTime1 = 0, fgFrames = 0, fgFtUs = 0;
+            string fgRawPath = string.Empty;
+
+            bool hasTrackedEntry = false, trackedEntryFresh = false;
+            uint trTime0 = 0, trTime1 = 0, trFrames = 0, trFtUs = 0;
+
+            bool hasBestActive = false;
             uint bestDelta = uint.MaxValue, bestPid = 0, bestTime0 = 0, bestTime1 = 0, bestFrames = 0, bestFtUs = 0;
             string bestRawPath = string.Empty;
 
@@ -307,40 +381,93 @@ public sealed class HardwareMonitor : IDisposable
                 uint ftUs = _rtssView.ReadUInt32(entryOffset + 280);
 
                 uint ageMs = unchecked(nowTick - time1);
-                if (ageMs > 2500 || (frames == 0 && ftUs == 0)) continue;
+                bool isFresh = ageMs <= 2500 && (frames > 0 || ftUs > 0);
 
-                bool isFg = (pid == foregroundPid);
-                if (!found || (isFg && !bestIsFg) || (isFg == bestIsFg && ageMs < bestDelta))
+                if (pid == _trackedPid)
                 {
-                    found = true; bestIsFg = isFg; bestDelta = ageMs;
+                    hasTrackedEntry = true;
+                    trackedEntryFresh = isFresh;
+                    trTime0 = time0; trTime1 = time1; trFrames = frames; trFtUs = ftUs;
+                }
+
+                if (!isFresh) continue;
+
+                if (pid == foregroundPid)
+                {
+                    hasFgGame = true;
+                    fgPid = pid; fgRawPath = rawPath;
+                    fgTime0 = time0; fgTime1 = time1; fgFrames = frames; fgFtUs = ftUs;
+                }
+
+                if (!hasBestActive || ageMs < bestDelta)
+                {
+                    hasBestActive = true; bestDelta = ageMs;
                     bestPid = pid; bestRawPath = rawPath;
                     bestTime0 = time0; bestTime1 = time1; bestFrames = frames; bestFtUs = ftUs;
                 }
             }
 
-            if (!found) return false;
+            // Приоритет:
+            // 1) Другая активная игра в фокусе (не в чёрном списке)
+            // 2) Удержание текущей игры при Alt-Tab, пока её процесс запущен
+            // 3) Любая активная игра в RTSS
+            uint chosenPid;
+            string chosenPath = string.Empty;
+            uint chosenTime0, chosenTime1, chosenFrames, chosenFtUs;
+            bool chosenFresh = true;
 
-            if (bestPid != _trackedPid)
+            if (hasFgGame)
             {
-                _trackedPid = bestPid;
-                _trackedCleanName = ResolveCleanGameName(bestRawPath);
+                chosenPid = fgPid; chosenPath = fgRawPath;
+                chosenTime0 = fgTime0; chosenTime1 = fgTime1; chosenFrames = fgFrames; chosenFtUs = fgFtUs;
+            }
+            else if (_trackedPid != 0 && IsProcessAlive(_trackedPid))
+            {
+                chosenPid = _trackedPid;
+                chosenFresh = hasTrackedEntry && trackedEntryFresh;
+                chosenTime0 = trTime0; chosenTime1 = trTime1; chosenFrames = trFrames; chosenFtUs = trFtUs;
+            }
+            else if (hasBestActive)
+            {
+                chosenPid = bestPid; chosenPath = bestRawPath;
+                chosenTime0 = bestTime0; chosenTime1 = bestTime1; chosenFrames = bestFrames; chosenFtUs = bestFtUs;
+            }
+            else
+            {
+                _trackedPid = 0;
+                return false;
+            }
+
+            if (chosenPid != _trackedPid)
+            {
+                _trackedPid = chosenPid;
+                _trackedCleanName = ResolveCleanGameName(chosenPath);
                 _lastRtssFrameCount = 0;
                 _lastRtssTime1 = 0;
                 ResetFrameBuffers();
             }
 
-            double measuredFrameMs = bestFtUs > 0 ? bestFtUs / 1000.0 : 0.0;
+            if (!chosenFresh)
+            {
+                // Игра свёрнута (Alt-Tab), но процесс ещё жив — удерживаем название игры и последние данные
+                activeProcess = _trackedCleanName;
+                avgFps = _smoothedFps;
+                frameTimeMs = _smoothedFrameMs;
+                return true;
+            }
+
+            double measuredFrameMs = chosenFtUs > 0 ? chosenFtUs / 1000.0 : 0.0;
             double measuredFps = 0.0;
-            uint elapsedMs = unchecked(bestTime1 - bestTime0);
-            if (elapsedMs > 0 && bestFrames > 0) measuredFps = 1000.0 * bestFrames / elapsedMs;
+            uint elapsedMs = unchecked(chosenTime1 - chosenTime0);
+            if (elapsedMs > 0 && chosenFrames > 0) measuredFps = 1000.0 * chosenFrames / elapsedMs;
             else if (measuredFrameMs > 0.05) measuredFps = 1000.0 / measuredFrameMs;
             if (measuredFrameMs <= 0.05 && measuredFps > 0.1) measuredFrameMs = 1000.0 / measuredFps;
 
             measuredFrameMs = Math.Clamp(measuredFrameMs, 0.25, 250.0);
             measuredFps = Math.Clamp(measuredFps, 1.0, 2000.0);
 
-            bool isNew = bestFrames != _lastRtssFrameCount || bestTime1 != _lastRtssTime1;
-            _lastRtssFrameCount = bestFrames; _lastRtssTime1 = bestTime1;
+            bool isNew = chosenFrames != _lastRtssFrameCount || chosenTime1 != _lastRtssTime1;
+            _lastRtssFrameCount = chosenFrames; _lastRtssTime1 = chosenTime1;
 
             if (_smoothedFps <= 0.1) { _smoothedFps = measuredFps; _smoothedFrameMs = measuredFrameMs; }
             else if (isNew) { _smoothedFps = _smoothedFps * 0.72 + measuredFps * 0.28; _smoothedFrameMs = _smoothedFrameMs * 0.65 + measuredFrameMs * 0.35; }
@@ -539,6 +666,24 @@ public sealed class HardwareMonitor : IDisposable
         return pid;
     }
 
+    private static bool IsProcessAlive(uint pid)
+    {
+        if (pid == 0) return false;
+        const uint processQueryLimitedInformation = 0x1000;
+        const uint stillActive = 259;
+
+        IntPtr handle = OpenProcess(processQueryLimitedInformation, false, pid);
+        if (handle == IntPtr.Zero) return false;
+        try
+        {
+            return GetExitCodeProcess(handle, out uint exitCode) && exitCode == stillActive;
+        }
+        finally
+        {
+            _ = CloseHandle(handle);
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -556,6 +701,9 @@ public sealed class HardwareMonitor : IDisposable
 
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetSystemTimes(out FILETIME lpIdleTime, out FILETIME lpKernelTime, out FILETIME lpUserTime);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr hObject);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 

@@ -1,16 +1,25 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
+using WinRT.Interop;
 
 namespace LiquidHUD;
 
 public sealed partial class SettingsWindow : Window
 {
+    private const int DwmwaUseImmersiveDarkMode = 20;
+    private const int SmXVirtualScreen = 76;
+    private const int SmYVirtualScreen = 77;
+    private const int SmCxVirtualScreen = 78;
+    private const int SmCyVirtualScreen = 79;
+
     private readonly record struct HotkeyKeyItem(string Label, uint Vk);
 
     private static readonly HotkeyKeyItem[] AvailableKeys =
@@ -20,12 +29,15 @@ public sealed partial class SettingsWindow : Window
         new("Insert", 0x2D), new("Home", 0x24), new("End", 0x23), new("~", 0xC0)
     ];
 
-    private static readonly string[] PresetIds = ["Clear", "Frost", "Cobalt", "Amethyst", "Obsidian"];
+    private static readonly string[] GpuModeIds = ["Auto", "iGPU", "dGPU"];
 
     private readonly HudConfig _config;
     private readonly HardwareMonitor _monitor;
     private readonly MainWindow _mainWindow;
     private readonly DispatcherTimer _statusTimer;
+    private readonly List<GpuAdapterInfo> _gpuAdapters;
+    private readonly IntPtr _hwnd;
+    private PointInt32? _lastKnownPos;
     private bool _isLoading = true;
 
     public SettingsWindow(HudConfig config, HardwareMonitor monitor, MainWindow mainWindow)
@@ -35,20 +47,33 @@ public sealed partial class SettingsWindow : Window
         _config = config;
         _monitor = monitor;
         _mainWindow = mainWindow;
+        _hwnd = WindowNative.GetWindowHandle(this);
+        _gpuAdapters = GpuAdapterEnumerator.EnumerateAdapters();
 
         SystemBackdrop = new MicaBackdrop();
-        AppWindow.Resize(new SizeInt32(520, 800));
+        AppWindow.Resize(new SizeInt32(540, 820));
 
         if (AppWindow.Presenter is OverlappedPresenter presenter)
             presenter.IsMaximizable = false;
 
+        RestoreWindowPosition();
+
         HotkeyKeyCombo.ItemsSource = AvailableKeys.Select(k => k.Label).ToList();
 
+        ApplyThemeToWindow();
         ApplyLocalization();
         LoadValuesFromConfig();
         RefreshRtssStatusBanner();
 
         Localization.LanguageChanged += OnGlobalLanguageChanged;
+
+        AppWindow.Changed += (_, args) =>
+        {
+            if (args.DidPositionChange)
+                _lastKnownPos = AppWindow.Position;
+        };
+
+        AppWindow.Closing += (_, _) => SaveWindowPosition();
 
         _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _statusTimer.Tick += (_, _) => RefreshRtssStatusBanner();
@@ -56,11 +81,63 @@ public sealed partial class SettingsWindow : Window
 
         Closed += (_, _) =>
         {
+            SaveWindowPosition();
             _statusTimer.Stop();
             Localization.LanguageChanged -= OnGlobalLanguageChanged;
         };
 
         _isLoading = false;
+    }
+
+    private void RestoreWindowPosition()
+    {
+        if (!_config.SettingsWindowX.HasValue || !_config.SettingsWindowY.HasValue) return;
+
+        int vx = GetSystemMetrics(SmXVirtualScreen);
+        int vy = GetSystemMetrics(SmYVirtualScreen);
+        int vw = Math.Max(800, GetSystemMetrics(SmCxVirtualScreen));
+        int vh = Math.Max(600, GetSystemMetrics(SmCyVirtualScreen));
+
+        int x = Math.Clamp(_config.SettingsWindowX.Value, vx, vx + vw - 160);
+        int y = Math.Clamp(_config.SettingsWindowY.Value, vy, vy + vh - 120);
+
+        AppWindow.Move(new PointInt32(x, y));
+        _lastKnownPos = new PointInt32(x, y);
+    }
+
+    private void SaveWindowPosition()
+    {
+        try
+        {
+            PointInt32 pos = _lastKnownPos ?? AppWindow.Position;
+            if (pos.X > -10000 && pos.Y > -10000)
+            {
+                _config.SettingsWindowX = pos.X;
+                _config.SettingsWindowY = pos.Y;
+                _config.Save();
+            }
+        }
+        catch { }
+    }
+
+    private void ApplyThemeToWindow()
+    {
+        bool isDark = !string.Equals(_config.AppTheme, "Light", StringComparison.OrdinalIgnoreCase);
+        RootGrid.RequestedTheme = isDark ? ElementTheme.Dark : ElementTheme.Light;
+
+        int darkAttr = isDark ? 1 : 0;
+        if (_hwnd != IntPtr.Zero)
+            _ = DwmSetWindowAttribute(_hwnd, DwmwaUseImmersiveDarkMode, ref darkAttr, sizeof(int));
+
+        UpdateThemeToggleButtonText();
+    }
+
+    private void UpdateThemeToggleButtonText()
+    {
+        bool isDark = !string.Equals(_config.AppTheme, "Light", StringComparison.OrdinalIgnoreCase);
+        ThemeToggleBtn.Content = isDark
+            ? $"☀  {Localization.Get("ThemeLight")}"
+            : $"🌙  {Localization.Get("ThemeDark")}";
     }
 
     private void OnGlobalLanguageChanged()
@@ -81,16 +158,33 @@ public sealed partial class SettingsWindow : Window
         SubtitleText.Text = Localization.Get("Subtitle");
 
         SecRtssTitle.Text = Localization.Get("SecRtss");
+        LaunchRtssBtn.Content = Localization.Get("RtssLaunchBtn");
         DownloadAfterburnerBtn.Content = Localization.Get("DownloadAfterburner");
+
+        string onStr = Localization.Get("On");
+        string offStr = Localization.Get("Off");
+
+        AutoStartRtssToggle.Header = Localization.Get("AutoStartRtss");
+        AutoStartRtssToggle.OnContent = onStr;
+        AutoStartRtssToggle.OffContent = offStr;
+
+        UpdateThemeToggleButtonText();
 
         SecGeneralTitle.Text = Localization.Get("SecGeneral");
         LanguageLabel.Text = Localization.Get("Language");
+        RenderGpuLabel.Text = Localization.Get("RenderGpu");
+        PopulateRenderGpuCombo();
+
         CustomTitleLabel.Text = Localization.Get("CustomTitle");
         CustomTitleBox.PlaceholderText = Localization.Get("CustomTitlePlaceholder");
         ResetTitleBtn.Content = Localization.Get("Reset");
         HotkeyLabel.Text = Localization.Get("HotkeyLabel");
         ApplyHotkeyBtn.Content = Localization.Get("Apply");
         HotkeyStatusText.Text = Localization.Format("HotkeyActive", _config.GetHotkeyDisplayString());
+
+        ClickThroughToggle.Header = Localization.Get("ClickThrough");
+        ClickThroughToggle.OnContent = Localization.Get("ClickThroughOn");
+        ClickThroughToggle.OffContent = Localization.Get("ClickThroughOff");
 
         DragModeToggle.Header = Localization.Get("DragMode");
         DragModeToggle.OnContent = Localization.Get("DragModeOn");
@@ -99,9 +193,6 @@ public sealed partial class SettingsWindow : Window
         VisibleInCaptureToggle.Header = Localization.Get("VisibleInCapture");
         VisibleInCaptureToggle.OnContent = Localization.Get("VisibleInCaptureOn");
         VisibleInCaptureToggle.OffContent = Localization.Get("VisibleInCaptureOff");
-
-        string onStr = Localization.Get("On");
-        string offStr = Localization.Get("Off");
 
         ForceDemoToggle.Header = Localization.Get("DemoMode");
         ForceDemoToggle.OnContent = onStr;
@@ -115,17 +206,12 @@ public sealed partial class SettingsWindow : Window
 
         SecStyleTitle.Text = Localization.Get("SecStyle");
         PresetLabel.Text = Localization.Get("Preset");
-
-        int selectedPresetIdx = Math.Max(0, Array.IndexOf(PresetIds, _config.ThemePreset));
-        PresetCombo.ItemsSource = new[]
-        {
-            Localization.Get("PresetClear"),
-            Localization.Get("PresetFrost"),
-            Localization.Get("PresetCobalt"),
-            Localization.Get("PresetAmethyst"),
-            Localization.Get("PresetObsidian")
-        };
-        PresetCombo.SelectedIndex = selectedPresetIdx;
+        PresetNameBox.PlaceholderText = Localization.Get("PresetNamePlaceholder");
+        SavePresetBtn.Content = Localization.Get("PresetSave");
+        DeletePresetBtn.Content = Localization.Get("PresetDelete");
+        CopyPresetBtn.Content = Localization.Get("PresetCopyCode");
+        PastePresetBtn.Content = Localization.Get("PresetPasteCode");
+        RefreshPresetCombo();
 
         OpacityLabel.Text = Localization.Get("GlassOpacity");
         DarkTintLabel.Text = Localization.Get("DarkTint");
@@ -162,6 +248,42 @@ public sealed partial class SettingsWindow : Window
         toggle.OffContent = offStr;
     }
 
+    private void PopulateRenderGpuCombo()
+    {
+        var iGpu = _gpuAdapters.FirstOrDefault(a => a.IsIntegrated);
+        var dGpu = _gpuAdapters.FirstOrDefault(a => !a.IsIntegrated);
+        string unavail = Localization.Get("GpuUnavailable");
+
+        string autoLabel = Localization.Get("GpuAuto");
+        string iGpuLabel = iGpu is not null
+            ? $"{Localization.Get("GpuIntegrated")} ({iGpu.Name})"
+            : $"{Localization.Get("GpuIntegrated")} ({unavail})";
+        string dGpuLabel = dGpu is not null
+            ? $"{Localization.Get("GpuDiscrete")} ({dGpu.Name})"
+            : $"{Localization.Get("GpuDiscrete")} ({unavail})";
+
+        RenderGpuCombo.ItemsSource = new[] { autoLabel, iGpuLabel, dGpuLabel };
+        int idx = Array.FindIndex(GpuModeIds, m => string.Equals(m, _config.RenderGpuMode, StringComparison.OrdinalIgnoreCase));
+        RenderGpuCombo.SelectedIndex = idx >= 0 ? idx : 0;
+    }
+
+    private void RefreshPresetCombo()
+    {
+        bool prev = _isLoading;
+        _isLoading = true;
+
+        PresetCombo.ItemsSource = _config.UserPresets.Select(p => p.Name).ToList();
+        int idx = _config.UserPresets.FindIndex(p => string.Equals(p.Name, _config.ActivePresetName, StringComparison.OrdinalIgnoreCase));
+        if (idx < 0 && _config.UserPresets.Count > 0) idx = 0;
+        PresetCombo.SelectedIndex = idx;
+
+        if (idx >= 0 && idx < _config.UserPresets.Count)
+            PresetNameBox.Text = _config.UserPresets[idx].Name;
+
+        DeletePresetBtn.IsEnabled = _config.UserPresets.Count > 1;
+        _isLoading = prev;
+    }
+
     private void RefreshRtssStatusBanner()
     {
         switch (_monitor.CurrentRtssStatus)
@@ -169,18 +291,24 @@ public sealed partial class SettingsWindow : Window
             case RtssStatus.Running:
                 RtssStatusDot.Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 34, 197, 94));
                 RtssStatusText.Text = Localization.Get("RtssRunning");
+                LaunchRtssBtn.Visibility = Visibility.Collapsed;
+                AutoStartRtssToggle.Visibility = Visibility.Visible;
                 DownloadAfterburnerBtn.Visibility = Visibility.Collapsed;
                 break;
 
             case RtssStatus.InstalledNotRunning:
                 RtssStatusDot.Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 239, 68, 68));
                 RtssStatusText.Text = Localization.Get("RtssNotRunning");
+                LaunchRtssBtn.Visibility = Visibility.Visible;
+                AutoStartRtssToggle.Visibility = Visibility.Visible;
                 DownloadAfterburnerBtn.Visibility = Visibility.Collapsed;
                 break;
 
             default:
                 RtssStatusDot.Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 239, 68, 68));
                 RtssStatusText.Text = Localization.Get("RtssNotInstalled");
+                LaunchRtssBtn.Visibility = Visibility.Collapsed;
+                AutoStartRtssToggle.Visibility = Visibility.Collapsed;
                 DownloadAfterburnerBtn.Visibility = Visibility.Visible;
                 break;
         }
@@ -191,9 +319,12 @@ public sealed partial class SettingsWindow : Window
         _isLoading = true;
 
         LanguageCombo.SelectedIndex = _config.Language == "ru" ? 1 : 0;
+        AutoStartRtssToggle.IsOn = _config.AutoStartRtss;
 
-        int presetIdx = Array.IndexOf(PresetIds, _config.ThemePreset);
-        PresetCombo.SelectedIndex = presetIdx >= 0 ? presetIdx : 0;
+        int gpuIdx = Array.FindIndex(GpuModeIds, m => string.Equals(m, _config.RenderGpuMode, StringComparison.OrdinalIgnoreCase));
+        RenderGpuCombo.SelectedIndex = gpuIdx >= 0 ? gpuIdx : 0;
+
+        RefreshPresetCombo();
 
         RefractionSlider.Value = _config.RefractionStrength;
         BlurSlider.Value = _config.BlurAmount;
@@ -207,6 +338,7 @@ public sealed partial class SettingsWindow : Window
         ScaleSlider.Value = _config.UiScale;
 
         CustomTitleBox.Text = _config.CustomHeaderTitle;
+        ClickThroughToggle.IsOn = _config.ClickThrough;
         DragModeToggle.IsOn = _config.DragMode;
         VisibleInCaptureToggle.IsOn = _config.VisibleInCapture;
         ForceDemoToggle.IsOn = _config.ForceDemoMode;
@@ -263,16 +395,142 @@ public sealed partial class SettingsWindow : Window
         Localization.SetLanguage(lang);
     }
 
+    private void OnToggleThemeClick(object sender, RoutedEventArgs e)
+    {
+        bool isDark = !string.Equals(_config.AppTheme, "Light", StringComparison.OrdinalIgnoreCase);
+        _config.AppTheme = isDark ? "Light" : "Dark";
+        _config.Save();
+        ApplyThemeToWindow();
+    }
+
+    private void OnLaunchRtssClick(object sender, RoutedEventArgs e)
+    {
+        _monitor.TryStartRtssBackground();
+    }
+
+    private void OnAutoStartRtssToggled(object sender, RoutedEventArgs e)
+    {
+        if (_isLoading) return;
+        _config.AutoStartRtss = AutoStartRtssToggle.IsOn;
+        _config.Save();
+    }
+
+    private void OnRenderGpuChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isLoading) return;
+        int idx = RenderGpuCombo.SelectedIndex;
+        if (idx < 0 || idx >= GpuModeIds.Length) return;
+
+        _config.RenderGpuMode = GpuModeIds[idx];
+        _config.Save();
+        _mainWindow.ApplyConfigToUi(opticalOnly: false);
+    }
+
     private void OnPresetChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_isLoading) return;
         int idx = PresetCombo.SelectedIndex;
-        if (idx < 0 || idx >= PresetIds.Length) return;
+        if (idx < 0 || idx >= _config.UserPresets.Count) return;
 
-        _config.ApplyPreset(PresetIds[idx]);
+        var preset = _config.UserPresets[idx];
+        _config.ApplyPreset(preset);
         _config.Save();
         LoadValuesFromConfig();
-        _mainWindow.ApplyConfigToUi(opticalOnly: true);
+        _mainWindow.ApplyConfigToUi(opticalOnly: false);
+    }
+
+    private void OnSavePresetClick(object sender, RoutedEventArgs e)
+    {
+        string name = PresetNameBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+            name = $"Preset {_config.UserPresets.Count + 1}";
+
+        var newPreset = _config.CreatePresetFromCurrent(name);
+        int existingIdx = _config.UserPresets.FindIndex(p => string.Equals(p.Name, newPreset.Name, StringComparison.OrdinalIgnoreCase));
+        if (existingIdx >= 0)
+            _config.UserPresets[existingIdx] = newPreset;
+        else
+            _config.UserPresets.Add(newPreset);
+
+        _config.ActivePresetName = newPreset.Name;
+        _config.Save();
+        RefreshPresetCombo();
+        ShowPresetStatus(Localization.Format("PresetSaved", newPreset.Name));
+    }
+
+    private void OnDeletePresetClick(object sender, RoutedEventArgs e)
+    {
+        int idx = PresetCombo.SelectedIndex;
+        if (idx < 0 || idx >= _config.UserPresets.Count || _config.UserPresets.Count <= 1) return;
+
+        string removedName = _config.UserPresets[idx].Name;
+        _config.UserPresets.RemoveAt(idx);
+
+        int nextIdx = Math.Clamp(idx, 0, _config.UserPresets.Count - 1);
+        var nextPreset = _config.UserPresets[nextIdx];
+        _config.ApplyPreset(nextPreset);
+        _config.Save();
+
+        LoadValuesFromConfig();
+        _mainWindow.ApplyConfigToUi(opticalOnly: false);
+        ShowPresetStatus(Localization.Format("PresetDeleted", removedName));
+    }
+
+    private void OnCopyPresetCodeClick(object sender, RoutedEventArgs e)
+    {
+        string name = string.IsNullOrWhiteSpace(PresetNameBox.Text) ? _config.ActivePresetName : PresetNameBox.Text.Trim();
+        var current = _config.CreatePresetFromCurrent(name);
+        string code = HudConfig.ExportPresetCode(current);
+
+        var pkg = new DataPackage();
+        pkg.SetText(code);
+        Clipboard.SetContent(pkg);
+        Clipboard.Flush();
+
+        ShowPresetStatus(Localization.Get("PresetCopied"));
+    }
+
+    private async void OnPastePresetCodeClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var content = Clipboard.GetContent();
+            if (!content.Contains(StandardDataFormats.Text))
+            {
+                ShowPresetStatus(Localization.Get("PresetImportError"));
+                return;
+            }
+
+            string text = await content.GetTextAsync();
+            if (!HudConfig.TryImportPresetCode(text, out var imported) || imported is null)
+            {
+                ShowPresetStatus(Localization.Get("PresetImportError"));
+                return;
+            }
+
+            int existingIdx = _config.UserPresets.FindIndex(p => string.Equals(p.Name, imported.Name, StringComparison.OrdinalIgnoreCase));
+            if (existingIdx >= 0)
+                _config.UserPresets[existingIdx] = imported;
+            else
+                _config.UserPresets.Add(imported);
+
+            _config.ApplyPreset(imported);
+            _config.Save();
+
+            LoadValuesFromConfig();
+            _mainWindow.ApplyConfigToUi(opticalOnly: false);
+            ShowPresetStatus(Localization.Format("PresetImported", imported.Name));
+        }
+        catch
+        {
+            ShowPresetStatus(Localization.Get("PresetImportError"));
+        }
+    }
+
+    private void ShowPresetStatus(string message)
+    {
+        PresetStatusText.Text = message;
+        PresetStatusText.Visibility = Visibility.Visible;
     }
 
     private void OnDownloadAfterburnerClick(object sender, RoutedEventArgs e)
@@ -375,6 +633,7 @@ public sealed partial class SettingsWindow : Window
     private void OnBehaviorToggleChanged(object sender, RoutedEventArgs e)
     {
         if (_isLoading) return;
+        _config.ClickThrough = ClickThroughToggle.IsOn;
         _config.DragMode = DragModeToggle.IsOn;
         _config.VisibleInCapture = VisibleInCaptureToggle.IsOn;
         _config.ForceDemoMode = ForceDemoToggle.IsOn;
@@ -421,8 +680,7 @@ public sealed partial class SettingsWindow : Window
 
     private void OnResetOpticsClick(object sender, RoutedEventArgs e)
     {
-        _config.ApplyPreset("Clear");
-        _config.UiScale = 1.0;
+        _config.ResetOpticsToDefault();
         _config.Save();
 
         LoadValuesFromConfig();
@@ -430,4 +688,7 @@ public sealed partial class SettingsWindow : Window
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+
+    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
 }

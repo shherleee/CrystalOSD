@@ -7,6 +7,7 @@ using Microsoft.Graphics.Canvas.UI.Xaml;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 using Windows.Graphics;
 using WinRT.Interop;
@@ -61,6 +62,7 @@ public sealed partial class MainWindow : Window
     private const uint WdaExcludeFromCapture = 0x00000011;
 
     private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    private delegate bool EnumChildProc(IntPtr hWnd, IntPtr lParam);
 
     private readonly HudConfig _config;
     private readonly HardwareMonitor _monitor;
@@ -79,10 +81,15 @@ public sealed partial class MainWindow : Window
     private int _physWidth = 360;
     private int _physHeight = 210;
     private double _effectiveScale = 1.0;
-    private int _topmostTickCounter;
+    private long _lastTopmostTickMs;
+    private long _lastSensorUpdateTickMs;
+    private long _lastIdleSparklineTickMs;
 
     private float[] _latestFrameHistory = [];
     private double _latestAvgFrameMs = 8.0;
+    private int _lastSparklineCount;
+    private float _lastSparklineTail = float.NaN;
+    private bool _isGameOrDemoActive;
     private bool _isClosing;
 
     public IntPtr WindowHandle => _hwnd;
@@ -104,7 +111,7 @@ public sealed partial class MainWindow : Window
         SubclassWindowProc();
         RegisterGlobalHotkey();
 
-        _glassEngine = new LiquidGlassSurfaceEngine(GlassHostLayer, _hwnd, _systemBackdrop, SetExcludeFromCapture);
+        _glassEngine = new LiquidGlassSurfaceEngine(GlassHostLayer, _hwnd, _systemBackdrop, SetExcludeFromCapture, _config.RenderGpuMode);
         _glassEngine.SetCaptureVisibilityPreference(_config.VisibleInCapture);
 
         CardGrid.Loaded += (_, _) =>
@@ -113,7 +120,7 @@ public sealed partial class MainWindow : Window
             SyncWindowBoundsToContent();
             AppWindow.Move(new PointInt32(_config.WindowX, _config.WindowY));
             EnforceTopMost();
-            RenderGlassFrame(recaptureBackdrop: true, opticalConfigChanged: true);
+            UpdateStaticGlass();
 
             if (!_config.IsVisible)
                 AppWindow.Hide();
@@ -121,6 +128,7 @@ public sealed partial class MainWindow : Window
 
         ContentStack.SizeChanged += (_, _) => SyncWindowBoundsToContent();
 
+        // Таймер 33 мс (30 FPS) для графика (только при новых кадрах); опрос датчиков и текст — раз в 500 мс
         _uiTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         _uiTimer.Tick += OnUiTimerTick;
         _uiTimer.Start();
@@ -158,15 +166,14 @@ public sealed partial class MainWindow : Window
         style |= WsPopup;
         SetWindowLongPtr(_hwnd, GwlStyle, style);
 
-        IntPtr offscreenRgn = CreateRectRgn(-2, -2, -1, -1);
+        // Включаем DWM-композицию на всю клиентскую область (hRgnBlur = IntPtr.Zero), чтобы CreateHostBackdropBrush просвечивал сквозь рабочий стол
         var blurBehind = new DWM_BLURBEHIND
         {
-            dwFlags = DwmBbEnable | DwmBbBlurRegion,
+            dwFlags = DwmBbEnable,
             fEnable = true,
-            hRgnBlur = offscreenRgn
+            hRgnBlur = IntPtr.Zero
         };
         _ = DwmEnableBlurBehindWindow(_hwnd, ref blurBehind);
-        if (offscreenRgn != IntPtr.Zero) DeleteObject(offscreenRgn);
 
         var margins = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
         _ = DwmExtendFrameIntoClientArea(_hwnd, ref margins);
@@ -184,18 +191,35 @@ public sealed partial class MainWindow : Window
     {
         if (_hwnd == IntPtr.Zero) return;
 
-        nint exStyle = GetWindowLongPtr(_hwnd, GwlExStyle);
-        exStyle &= ~WsExLayered; exStyle |= WsExTopMost | WsExToolWindow | WsExNoActivate;
+        bool clickThrough = _config.ClickThrough && !_config.DragMode;
 
-        if (!_config.DragMode)
-            exStyle |= WsExTransparent;
+        nint exStyle = GetWindowLongPtr(_hwnd, GwlExStyle);
+        exStyle |= WsExTopMost | WsExToolWindow;
+
+        if (clickThrough)
+            exStyle |= WsExLayered | WsExTransparent | WsExNoActivate;
         else
-            exStyle &= ~WsExTransparent;
+            exStyle &= ~(WsExLayered | WsExTransparent | WsExNoActivate);
 
         SetWindowLongPtr(_hwnd, GwlExStyle, exStyle);
-        
         _ = SetWindowPos(_hwnd, HwndTopMost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpFrameChanged);
 
+        // В WinUI 3 для полного пропуска кликов на WS_POPUP нужен WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE
+        // на главном _hwnd и на всех дочерних окнах (включая DesktopChildSiteBridge), без SetLayeredWindowAttributes
+        EnumChildWindows(_hwnd, (childHwnd, lParam) =>
+        {
+            nint childEx = GetWindowLongPtr(childHwnd, GwlExStyle);
+            if (clickThrough)
+                childEx |= WsExLayered | WsExTransparent | WsExNoActivate;
+            else
+                childEx &= ~(WsExLayered | WsExTransparent | WsExNoActivate);
+
+            SetWindowLongPtr(childHwnd, GwlExStyle, childEx);
+            _ = SetWindowPos(childHwnd, IntPtr.Zero, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpFrameChanged | 0x0004);
+            return true;
+        }, IntPtr.Zero);
+
+        ViewportGrid.IsHitTestVisible = !clickThrough;
         DragHintPill.Visibility = _config.DragMode ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -205,7 +229,6 @@ public sealed partial class MainWindow : Window
         _config.WindowY = 28;
         _config.Save();
         AppWindow.Move(new PointInt32(_config.WindowX, _config.WindowY));
-        RenderGlassFrame(recaptureBackdrop: true, opticalConfigChanged: false);
     }
 
     public void ToggleVisibility()
@@ -217,7 +240,7 @@ public sealed partial class MainWindow : Window
         {
             AppWindow.Show(activateWindow: false);
             EnforceTopMost();
-            RenderGlassFrame(recaptureBackdrop: true, opticalConfigChanged: true);
+            UpdateStaticGlass();
         }
         else
         {
@@ -295,15 +318,16 @@ public sealed partial class MainWindow : Window
             HardwareCapsulesRow.Visibility = (_config.ShowGpu || _config.ShowCpu || _config.ShowRam)
                 ? Visibility.Visible : Visibility.Collapsed;
 
+            _glassEngine?.SetRenderGpuMode(_config.RenderGpuMode);
             _glassEngine?.SetCaptureVisibilityPreference(_config.VisibleInCapture);
             ApplyClickThroughStyle();
             SyncWindowBoundsToContent();
         }
 
-        RenderGlassFrame(recaptureBackdrop: false, opticalConfigChanged: true);
+        UpdateStaticGlass();
     }
 
-    public void UpdateFastOptics() => RenderGlassFrame(recaptureBackdrop: false, opticalConfigChanged: false);
+    public void UpdateFastOptics() => UpdateStaticGlass();
 
     private void SyncWindowBoundsToContent()
     {
@@ -325,29 +349,78 @@ public sealed partial class MainWindow : Window
 
         AppWindow.Resize(new SizeInt32(_physWidth, _physHeight));
 
-        RenderGlassFrame(recaptureBackdrop: true, opticalConfigChanged: true);
+        // Обрезаем окно по скруглённому прямоугольнику, чтобы DesktopAcrylicController не оставлял острых углов
+        int cornerDiam = Math.Max(4, (int)Math.Round(_config.CornerRadius * _effectiveScale * 2.0));
+        IntPtr roundRgn = CreateRoundRectRgn(0, 0, _physWidth + 1, _physHeight + 1, cornerDiam, cornerDiam);
+        if (roundRgn != IntPtr.Zero)
+        {
+            // При успешном SetWindowRgn система забирает владение регионом
+            if (SetWindowRgn(_hwnd, roundRgn, true) == 0)
+                DeleteObject(roundRgn);
+        }
+
+        UpdateStaticGlass();
     }
 
-    private void RenderGlassFrame(bool recaptureBackdrop, bool opticalConfigChanged = false)
+    private void UpdateStaticGlass()
     {
         if (_isClosing || !_config.IsVisible || _glassEngine is null) return;
-        PointInt32 pos = AppWindow.Position;
-        _glassEngine.UpdateAndRender(pos.X, pos.Y, _physWidth, _physHeight, _effectiveScale, _config, recaptureBackdrop, opticalConfigChanged);
+        _glassEngine.UpdateStaticGlass(_physWidth, _physHeight, _effectiveScale, _config);
     }
 
     private void OnUiTimerTick(object? sender, object e)
     {
         if (_isClosing || !_config.IsVisible) return;
 
-        if (++_topmostTickCounter >= 15 && !_isDragging)
+        long nowMs = Environment.TickCount64;
+        bool needSensorPoll = (nowMs - _lastSensorUpdateTickMs) >= 500 || _lastSensorUpdateTickMs == 0;
+
+        // В режиме IDLE не дёргаем GetSnapshot() и SparklineCanvas каждые 33 мс — ждём интервал 500 мс (или 250 мс для графика)
+        if (!needSensorPoll && (!_config.ShowSparkline || !_isGameOrDemoActive))
         {
-            _topmostTickCounter = 0;
-            EnforceTopMost();
+            if (_config.ShowSparkline && _latestFrameHistory.Length > 0 && (nowMs - _lastIdleSparklineTickMs) >= 250)
+            {
+                _lastIdleSparklineTickMs = nowMs;
+                _latestFrameHistory = [];
+                _lastSparklineCount = 0;
+                _lastSparklineTail = float.NaN;
+                SparklineCanvas?.Invalidate();
+            }
+            return;
         }
 
-        RenderGlassFrame(recaptureBackdrop: true, opticalConfigChanged: false);
-
         TelemetrySnapshot snap = _monitor.GetSnapshot();
+        _isGameOrDemoActive = snap.RtssConnected || snap.IsDemoMode;
+
+        // График перерисовываем ТОЛЬКО когда в буфер действительно пришёл новый кадр (или раз в 250 мс в IDLE)
+        if (_config.ShowSparkline)
+        {
+            float[] history = snap.FrameTimeHistory;
+            int count = history.Length;
+            float tail = count > 0 ? history[count - 1] : float.NaN;
+            bool hasNewFrame = count != _lastSparklineCount
+                || (count > 0 && MathF.Abs(tail - _lastSparklineTail) > 0.001f)
+                || Math.Abs(snap.FrameTimeMs - _latestAvgFrameMs) > 0.05;
+
+            if (hasNewFrame && (_isGameOrDemoActive || (nowMs - _lastIdleSparklineTickMs) >= 250))
+            {
+                if (!_isGameOrDemoActive) _lastIdleSparklineTickMs = nowMs;
+                _latestFrameHistory = history;
+                _latestAvgFrameMs = snap.FrameTimeMs > 0.1 ? snap.FrameTimeMs : 8.0;
+                _lastSparklineCount = count;
+                _lastSparklineTail = tail;
+                SparklineCanvas?.Invalidate();
+            }
+        }
+
+        if (!needSensorPoll) return;
+        _lastSensorUpdateTickMs = nowMs;
+
+        if (nowMs - _lastTopmostTickMs >= 500 && !_isDragging)
+        {
+            _lastTopmostTickMs = nowMs;
+            EnforceTopMost();
+        }
 
         RtssAlertDot.Visibility = (_config.ShowProcessName && snap.RtssStatus != RtssStatus.Running)
             ? Visibility.Visible
@@ -381,13 +454,6 @@ public sealed partial class MainWindow : Window
         CpuLoadText.Text = $"{snap.CpuUsagePercent}%";
         CpuTempText.Text = snap.CpuTempC > 0 ? $"{snap.CpuTempC}°" : string.Empty;
         RamUsedText.Text = snap.RamUsedGb.ToString("0.0", CultureInfo.InvariantCulture);
-
-        if (_config.ShowSparkline)
-        {
-            _latestFrameHistory = snap.FrameTimeHistory;
-            _latestAvgFrameMs = snap.FrameTimeMs > 0.1 ? snap.FrameTimeMs : 8.0;
-            SparklineCanvas?.Invalidate();
-        }
     }
 
     private void OnSparklineDraw(CanvasControl sender, CanvasDrawEventArgs args)
@@ -480,7 +546,6 @@ public sealed partial class MainWindow : Window
         {
             AppWindow.Move(new PointInt32(_dragStartWindowPos.X + (current.X - _dragStartCursor.X),
                                           _dragStartWindowPos.Y + (current.Y - _dragStartCursor.Y)));
-            RenderGlassFrame(recaptureBackdrop: true, opticalConfigChanged: false);
         }
     }
 
@@ -536,4 +601,5 @@ public sealed partial class MainWindow : Window
     [DllImport("user32.dll", SetLastError = true)] private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT lpPoint);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr hWndParent, EnumChildProc lpEnumFunc, IntPtr lParam);
 }
